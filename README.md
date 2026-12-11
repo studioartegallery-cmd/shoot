@@ -1,6 +1,9 @@
 # Shoot!
 
-![Shoot!](assets/shoot-256.png)
+<p>
+  <img src="assets/logo-560.png" alt="Shoot!" width="256">
+  <img src="assets/shoot-256.png" alt="Shoot! icon" width="256">
+</p>
 
 Tethered shooting for Canon cameras on Linux: see the camera's live picture on your computer, set the exposure, focus,
 take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB.
