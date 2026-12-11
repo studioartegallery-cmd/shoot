@@ -1,0 +1,41 @@
+{
+  "about": [
+    "The camera library of Shoot: what each camera needs that it cannot tell us itself. Plain JSON.",
+    "The key is the exact model name libgphoto2 reports (in the log: 'connected: ...').",
+    "A value is a measured value, or 'none' (the camera does not have it), or 'untested' (not measured yet).",
+    "A key that is left out counts as 'untested'. For 'none' and 'untested' the app switches the feature off and sends the camera nothing for it.",
+    "zoom_on / zoom_off: actions/eoszoom values for the magnified and the normal live picture.",
+    "fit_size / zoom_size: live picture in pixels at normal zoom / magnified.",
+    "magnification: the magnified picture shows 1 / magnification of the frame, on both axes.",
+    "position_grid: actions/eoszoomposition units, for the AF point and the magnified area.",
+    "lens_position: true if the live view carries the lens position (the focus distance on the picture).",
+    "focal_length: true if the live view carries the focal length the lens is set to (the 'Focal length' row).",
+    "keep_off: camera menu setting that must be off for the focus buttons (a reminder, the app does not read it)."
+  ],
+  "cameras": {
+    "Canon EOS 5Rm2": {
+      "zoom_on": "6",
+      "zoom_off": "1",
+      "fit_size": [960, 640],
+      "zoom_size": [1360, 904],
+      "magnification": 6,
+      "position_grid": [8192, 5464],
+      "lens_position": true,
+      "focal_length": true,
+      "keep_off": "Continuous AF",
+      "notes": "R5 Mark II. Measured with the camera. focal_length not yet seen on this camera (only read)."
+    },
+    "Canon EOS R50": {
+      "zoom_on": "5",
+      "zoom_off": "1",
+      "fit_size": [960, 640],
+      "zoom_size": [1200, 800],
+      "magnification": 5,
+      "position_grid": [6000, 4000],
+      "lens_position": true,
+      "focal_length": true,
+      "keep_off": "Preview AF",
+      "notes": "Tests 21_02, 21_03, 10 December 2026. Never send zoom '6': it stops this camera's live picture."
+    }
+  }
+}

@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# test output and photos: never in git
+tests/output/
+*.CR3
+*.CR2
+*.CRW
+*.DNG
+*.JPG
+*.jpg
+*.JPEG
+*.jpeg
+*.HEIC
+*.xmp
+
+# made by install.sh
+.gphoto/
+.build/

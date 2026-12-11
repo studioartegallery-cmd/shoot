@@ -1,0 +1,4 @@
+# Python packages Shoot needs (install.sh puts them into .venv). Two of the tests also need Pillow.
+PySide6
+numpy
+gphoto2==2.6.4
