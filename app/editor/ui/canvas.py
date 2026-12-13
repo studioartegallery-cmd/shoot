@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """The image area of the editor (spec 4.1, 4.6, 4.7): the picture on neutral dark grey, zoom with the wheel up to 200 %,
 panning, the frame, the checkerboard where there is no picture, the Before / After split and the loupe.
 
@@ -305,11 +305,9 @@ class Canvas(QWidget):
                 a, b = QPointF(box.left(), box.top() + f * size), QPointF(box.right(), box.top() + f * size)
             else:
                 a, b = QPointF(box.left() + f * size, box.top()), QPointF(box.left() + f * size, box.bottom())
-            if fixed:                               # black under the dashes: visible on a white wall too
-                p.setPen(QPen(QColor(theme.OVERLAY_DARK), 1))
+            for color, width in ((theme.OVERLAY_LIGHT, 5), (theme.OVERLAY_DARK, 3)):   # black with a white edge
+                p.setPen(QPen(QColor(color), width))
                 p.drawLine(a, b)
-            p.setPen(QPen(QColor(theme.OVERLAY_LIGHT), 1, Qt.PenStyle.DashLine))
-            p.drawLine(a, b)
         c = box.center()
         p.setBrush(Qt.BrushStyle.NoBrush)
         for color, width in ((theme.OVERLAY_DARK, 3), (theme.OVERLAY_LIGHT, 1)):

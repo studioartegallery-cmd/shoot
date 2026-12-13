@@ -147,9 +147,14 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
 - **Geometry:** lens correction, rotate, perspective (with guides to straighten an artwork), crop, size in mm, cm,
   inches or pixels, and a frame around the picture.
 - **Tone:** white balance, exposure, blacks, contrast, clarity, structure, and the exposure of red, green and blue.
+- **Colour card:** photograph a ColorChecker 24 or a SpyderCheckr 24 under your lights, press **Calibrate** and click
+  its four corner patches. Save the result under a name and pick it for every photo taken in the same light. So far
+  only the ColorChecker has been tried with a real card.
 - **Histogram:** drag it sideways to change the picture.
 - **Export:** JPEG or PNG (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
 - **Metadata:** what the file says about the photo, in the left sidebar.
+
+Each tool is a box that opens and closes with a click on its title, and the editor remembers which are open.
 
 New edits of a RAW photo start with lens correction and a white frame on; both can be turned off, and Settings holds
 these starting values. In a session folder exports go next to the photo, otherwise into an `export` folder beside it.
@@ -177,6 +182,8 @@ in place, click near the corner: a magnified frame opens, and the arrow keys mov
   shutter button, and the camera normally wakes and reconnects by itself. To avoid this, turn the timer off in the
   camera's menu. If you leave the camera on through long sessions, a longer timer instead of none still saves battery.
 - If the camera drops off USB and does not come back, switch it off and on.
+- A camera left on may not fall asleep while the cable is in. If you close Shoot with the camera still connected, a
+  desktop message reminds you to switch it off.
 
 ## Another camera
 

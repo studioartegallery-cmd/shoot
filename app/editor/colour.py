@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """Colour (spec 5.2, 5.4, 6.7, 8.2). No Qt.
 
 Working space: linear Rec.2020, floating point. Output: sRGB or Adobe RGB (1998), each with an ICC profile written by
@@ -178,6 +178,13 @@ def base_curve_lut(points):
 def identity_lut():
     """The base look of a finished picture: none. The same table as base_curve_lut, clipping at 1."""
     return np.minimum(np.exp2(np.linspace(CURVE_LO, CURVE_HI, CURVE_SIZE)), 1.0).astype(np.float32)
+
+
+def flat_lut(knee=0.8):
+    """The flat look of a card profile (spec 6.11): as measured up to `knee`, then a soft roll-off towards 1."""
+    v = np.exp2(np.linspace(CURVE_LO, CURVE_HI, CURVE_SIZE))
+    over = knee + (1 - knee) * -np.expm1(-np.maximum(v - knee, 0) / (1 - knee))
+    return np.where(v <= knee, v, over).astype(np.float32)
 
 
 # ---------------------------------------------------------------- ICC profiles

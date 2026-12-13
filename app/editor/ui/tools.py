@@ -1,14 +1,14 @@
-# 1.0
+# 1.2
 """The tools of the right sidebar (spec chapter 6), in the order of the specification. The panel reads the editor's
 working edits and calls back into the editor; it holds no state of its own about the photo."""
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QColorDialog, QComboBox, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QColorDialog, QLabel, QVBoxLayout, QWidget
 
-from app.editor import geometry, params, units
+from app.editor import card, geometry, params, units
 from app.editor.ui.panels import set_on
-from app.editor.ui.widgets import NumberBox, Section, ValueSlider, button, check, dim_label, row
+from app.editor.ui.widgets import Combo, NumberBox, Section, ValueSlider, button, check, dim_label, row
 from app.ui import theme
 
 RATIOS = (("free", "Free"), ("original", "Original"), ("1:1", "1 : 1"), ("4:5", "4 : 5"), ("3:2", "3 : 2"),
@@ -62,13 +62,14 @@ class ToolsPanel(QWidget):
         self.editor = editor
         self.setObjectName("row")
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 8)
-        v.setSpacing(6)
+        v.setContentsMargins(4, 0, 4, 8)
+        v.setSpacing(4)
         v.addWidget(heading("Geometry"))
         for build in (self._build_lens, self._build_rotate, self._build_perspective, self._build_crop,
                       self._build_scale, self._build_frame):
             v.addWidget(build())
         v.addWidget(heading("Tone"))
+        v.addWidget(self._build_card())
         v.addWidget(self._build_wb())
         self.tone = Section("Exposure and tone")
         self.exposure = ValueSlider("Exposure", -3.0, 3.0, 0.0, decimals=2, step=0.1, suffix=" EV")
@@ -153,7 +154,7 @@ class ToolsPanel(QWidget):
         v.addWidget(self.place_guides)
         help_text = dim_label("Drag guides out of the rulers. Then click on a corner of the artwork: it goes to its "
                               "circle and a magnifying frame opens. The arrow keys move the picture one pixel at a "
-                              "time (Shift: ten, Ctrl: twenty) until the corner sits on the dashed lines. A click in the frame "
+                              "time (Shift: ten, Ctrl: twenty) until the corner sits on the black lines. A click in the frame "
                               "moves that spot onto the lines. Enter keeps the corner, Esc undoes it. A corner pushed past the "
                               "edge: turn the wheel to step back, then click on it.")
         help_text.setWordWrap(True)
@@ -202,7 +203,7 @@ class ToolsPanel(QWidget):
         self.crop_button.clicked.connect(lambda: self.editor.start_mode("crop"))
         s.body.addWidget(self.crop_button)
         self.crop_box, v = _plain()
-        self.ratio = QComboBox()
+        self.ratio = Combo()
         self.ratio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.ratio.currentIndexChanged.connect(
             lambda i: self.editor.mode and self.editor.mode.set_ratio(self.ratio.itemData(i)))
@@ -362,6 +363,97 @@ class ToolsPanel(QWidget):
         if color.isValid():
             self.editor.apply("frame", None, lambda e: e["frame"].update(color=color.name(), on=True))
 
+    # ---------------------------------------------------------- colour card
+
+    def _build_card(self):
+        s = self.card_section = Section("Colour card")
+        self._profiles = []                 # what the list shows below "None"
+        self.card_profile = Combo()
+        self.card_profile.setToolTip("The card profile used for this photo")
+        self.card_profile.activated.connect(
+            lambda i: self.editor.use_card(None if i == 0 else self._profiles[i - 1]))
+        s.body.addWidget(self.card_profile)
+        self.card_info = dim_label("")
+        self.card_info.setWordWrap(True)
+        s.body.addWidget(self.card_info)
+        self.card_rename = button("Rename…")
+        self.card_delete = button("Delete", "Delete this saved profile; photos that use it keep their copy")
+        self.card_rename.clicked.connect(lambda: self.editor.rename_card())
+        self.card_delete.clicked.connect(lambda: self.editor.delete_card())
+        s.body.addLayout(row(self.card_rename, self.card_delete))
+        self.card_type = Combo()
+        for name, ref in card.CARDS.items():
+            self.card_type.addItem(ref["name"], name)
+        self.card_type.activated.connect(lambda i: self.editor.set_card_type(self.card_type.itemData(i)))
+        s.body.addWidget(self.card_type)
+        self.card_calibrate = button("Calibrate…", "Make a profile from the card in this photo")
+        self.card_calibrate.clicked.connect(lambda: self.editor.start_mode("card"))
+        s.body.addWidget(self.card_calibrate)
+        self.card_box, v = _plain()
+        help_text = dim_label("Click the centres of the four corner patches, going round the card. Points can be "
+                              "dragged. One line on a patch: a visible difference, two lines: a large one. "
+                              "A filled patch is too bright.")
+        help_text.setWordWrap(True)
+        v.addWidget(help_text)
+        self.card_report = QLabel("")
+        self.card_report.setWordWrap(True)
+        v.addWidget(self.card_report)
+        self.card_apply = button("Apply", "Save the profile and use it (Enter)")
+        self.card_cancel = button("Cancel")
+        self.card_apply.clicked.connect(lambda: self.editor.apply_card())
+        self.card_cancel.clicked.connect(lambda: self.editor.finish_mode(False))
+        v.addLayout(row(self.card_apply, self.card_cancel))
+        s.body.addWidget(self.card_box)
+        return s
+
+    def _update_card(self, current, mode):
+        ed = self.editor
+        calibrating = mode == "card"
+        saved = ed.saved_cards()
+        profiles = list(saved)
+        if current and current not in saved:            # renamed, deleted or changed since: the photo keeps its copy
+            profiles.insert(0, current)
+        names = ["None"] + [p["name"] if p in saved else f"{p['name']} (in this photo)" for p in profiles]
+        self._profiles = profiles
+        if [self.card_profile.itemText(i) for i in range(self.card_profile.count())] != names:
+            self.card_profile.clear()
+            self.card_profile.addItems(names)
+        self.card_profile.setCurrentIndex(profiles.index(current) + 1 if current else 0)
+        self.card_profile.setVisible(not calibrating)
+        info = ""
+        if current:
+            de = current["de"]
+            info = (f"{card.CARDS.get(current['card'], {}).get('name', current['card'])}\n"
+                    f"Card fit ΔE: average {de.get('average', 0):.2f}, largest {de.get('largest', 0):.2f}")
+        self.card_info.setText(info)
+        self.card_info.setVisible(bool(info) and not calibrating)
+        for b in (self.card_rename, self.card_delete):
+            b.setVisible(current in saved and not calibrating)
+        self.card_calibrate.setVisible(not calibrating)
+        self.card_box.setVisible(calibrating)
+        if calibrating:
+            self._card_report(ed.mode)
+
+    def _card_report(self, mode):
+        r = mode.result
+        if mode.error:
+            text = mode.error
+        elif r is None:
+            text = f"{len(mode.points)} of 4 points" if len(mode.points) < 4 else "Measuring…"
+        else:
+            de, before = r["de"], r["before"]
+            if any(r["clipped"]):
+                verdict = "Too bright: take the card shot again with less exposure."
+            elif de.mean() <= card.GOOD:
+                verdict = "Good."
+            else:
+                verdict = "Check glare, even light and the four points."
+            text = (f"{verdict}\nBefore: average ΔE {before.mean():.2f}, largest {before.max():.2f}\n"
+                    f"After: average ΔE {de.mean():.2f}, largest {de.max():.2f}\n"
+                    f"Exposure {r['exposure']:+.2f} EV")
+        self.card_report.setText(text)
+        self.card_apply.setEnabled(mode.can_apply())
+
     # ---------------------------------------------------------- white balance
 
     def _build_wb(self):
@@ -415,8 +507,9 @@ class ToolsPanel(QWidget):
         # while a tool is open, the others wait
         for section, own in ((self.lens_section, None), (self.rotate_section, None),
                              (self.perspective_section, "perspective"), (self.crop_section, "crop"),
-                             (self.scale_section, None), (self.frame_section, None), (self.wb_section, "wb"),
-                             (self.tone, None)):
+                             (self.scale_section, None), (self.frame_section, None), (self.card_section, "card"),
+                             (self.wb_section, "wb"), (self.tone, None)):
+            section.hold(own is not None and mode == own)
             section.setEnabled(mode is None or mode == own or (mode == "wb" and own is None))
         ed.histogram.graph.setEnabled(mode in (None, "wb"))     # it drags two of the tone values
         self.perspective_button.setVisible(mode != "perspective")
@@ -476,6 +569,10 @@ class ToolsPanel(QWidget):
         swatch = QPixmap(16, 16)
         swatch.fill(QColor(frame["color"]))
         self.frame_colour.setIcon(QIcon(swatch))
+
+        self.card_section.setEnabled(self.card_section.isEnabled() and not ed.picture.developed)
+        self._update_card(e["card"], mode)
+        self.as_shot.setText("Card" if e["card"] else "As shot")
 
         wb = e["wb"]
         temp, tint = (wb["temp"], wb["tint"]) if wb["mode"] == "custom" else ed.as_shot()

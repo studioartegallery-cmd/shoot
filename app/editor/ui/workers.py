@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The background threads of the editor (spec 5.5: the window never freezes).
 
 RenderThread owns the renderer: it opens files and renders the newest request of every slot (older ones are dropped, so
@@ -14,12 +14,12 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from app.analysis import histogram_of
-from app.editor import accel, colour, decode, export, lens, pipeline, sidecar, tuning
+from app.editor import accel, card, colour, decode, export, lens, pipeline, sidecar, tuning
 
 log = logging.getLogger("shoot.editor")
 
 # the order in which waiting requests are served
-SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick")
+SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick", "card")
 
 
 class Opened:
@@ -41,6 +41,7 @@ class RenderThread(QThread):
     histogram_ready = Signal(int, object)   # file number, HistogramData: after the picture, so it does not wait
     picked = Signal(object)                 # (temperature, tint) or None
     failed = Signal(str)                    # a render went wrong
+    card_done = Signal(object)              # the fit of a colour card: {"file", "token", "result" or "error"}
 
     def __init__(self, parent=None, backend=None):
         super().__init__(parent)
@@ -161,6 +162,17 @@ class RenderThread(QThread):
             r.default_ppi = job.get("ppi", r.default_ppi)
             if slot == "pick":
                 self.picked.emit(r.pick_white(job["edits"], job["variant"], job["z"], job["rect"]))
+                return
+            if slot == "card":
+                answer = {"file": job["file"], "token": job["token"]}
+                try:
+                    answer["result"] = r.measure_card(job["edits"], job["points"], job["card"])
+                except card.CardError as e:
+                    answer["error"] = str(e)
+                except Exception as e:
+                    log.exception("card calibration failed")
+                    answer["error"] = f"The card could not be measured: {e}"
+                self.card_done.emit(answer)
                 return
             t0 = time.perf_counter()
             pixels = r.render(job["edits"], job["variant"], job["z"], job.get("rect"), colour.SRGB, 8,

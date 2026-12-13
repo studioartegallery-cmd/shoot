@@ -1,11 +1,11 @@
-# 1.0
-"""Small widgets of the editor: a tool section, a slider with a value field, and helpers."""
+# 1.1
+"""Small widgets of the editor: a collapsible section, a slider with a value field, and helpers."""
 
 import math
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 SLIDER_STEPS = 2000
 
@@ -57,24 +57,59 @@ def dim_label(text=""):
     return label
 
 
-class Section(QWidget):
-    """A titled block of one tool. .body is the layout for its controls."""
+class Section(QFrame):
+    """A box with a title that opens and closes it. .body is the layout for its controls (flush: without margins,
+    for a panel that brings its own). toggled(open) is sent when the user clicks the title."""
 
-    def __init__(self, title, parent=None):
+    toggled = Signal(bool)
+
+    def __init__(self, title, parent=None, flush=False):
         super().__init__(parent)
-        self.setObjectName("row")
+        self.setObjectName("sectionBox")
+        self.title = title
+        self.held = False                   # its tool is in use: it cannot be closed
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 2)
+        v.setContentsMargins(1, 1, 1, 1)
         v.setSpacing(0)
-        head = QLabel(title)
-        head.setObjectName("sectionTitle")
-        v.addWidget(head)
-        inner = QWidget()
-        inner.setObjectName("row")
-        self.body = QVBoxLayout(inner)
-        self.body.setContentsMargins(8, 5, 8, 3)
+        self.head = button("", object_name="sectionHead")
+        self.head.clicked.connect(self._clicked)
+        v.addWidget(self.head)
+        self.inner = QWidget()
+        self.inner.setObjectName("row")
+        self.body = QVBoxLayout(self.inner)
+        self.body.setContentsMargins(*((0, 0, 0, 0) if flush else (8, 5, 8, 5)))
         self.body.setSpacing(4)
-        v.addWidget(inner)
+        v.addWidget(self.inner, 1)
+        self.set_open(False)
+
+    def set_open(self, on):
+        self.is_open = on
+        self.head.setText(("\u25be   " if on else "\u25b8   ") + self.title)
+        self.inner.setVisible(on)
+        # closed, it takes only the height of its title, whatever room there is
+        self.setSizePolicy(QSizePolicy.Policy.Preferred,
+                           QSizePolicy.Policy.Preferred if on else QSizePolicy.Policy.Maximum)
+
+    def hold(self, on):
+        self.held = on
+        if on:
+            self.set_open(True)
+
+    def _clicked(self):
+        if not self.held:
+            self.set_open(not self.is_open)
+            self.toggled.emit(self.is_open)
+
+
+class Combo(QComboBox):
+    """A drop-down list that the mouse wheel does not change: the wheel scrolls the panel instead."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class NumberBox(QDoubleSpinBox):

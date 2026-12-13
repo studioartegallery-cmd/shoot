@@ -583,6 +583,7 @@ def main():
     pump(lambda: ed.history is not None, timeout=30)
     idle(ed)
     ed.ask_overwrite = answer("overwrite", "cancel")
+    ed.sections["Export"].set_open(True)
     ed.export_panel.quality.setValue(90)
     done = []
     ed.export_finished.connect(lambda: done.append(1))

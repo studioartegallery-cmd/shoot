@@ -1,4 +1,4 @@
-# 1.2
+# 1.4
 """The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
 middle, tools and histogram on the right, and its own status bar.
 
@@ -15,19 +15,20 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QImage, QKeySequence
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenuBar, QScrollArea, QStackedWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenuBar, QScrollArea, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
-from app.editor import export, geometry, history, params, recent, sidecar, units
+from app.editor import card, export, geometry, history, params, recent, sidecar, units
 from app.editor.ui import dialogs
 from app.editor.ui.canvas import Canvas, Layer, qimage_of
+from app.editor.ui.card_mode import CardMode
 from app.editor.ui.crop import CropMode, PickerMode
 from app.editor.ui.guides import PerspectiveMode
 from app.editor.ui.metadata import MetadataPanel
 from app.editor.ui.navigator import Navigator
 from app.editor.ui.panels import ExportPanel, HistogramBox, HistoryPanel, StatusBar, set_on
 from app.editor.ui.tools import ToolsPanel
-from app.editor.ui.widgets import button
+from app.editor.ui.widgets import Section, button
 from app.editor.ui.workers import ExportThread, RenderThread
 from app.settings import SETTINGS_PATH
 from app.settings import save as save_settings
@@ -98,6 +99,7 @@ class EditorView(QWidget):
         self.worker.rendered.connect(self._rendered)
         self.worker.histogram_ready.connect(self._histogram_ready)
         self.worker.picked.connect(self._picked)
+        self.worker.card_done.connect(self._card_done)
         self.worker.failed.connect(self.message)
         self.worker.start()
         self.exporter = None
@@ -150,22 +152,24 @@ class EditorView(QWidget):
         left.setObjectName("panel")
         left.setFixedWidth(LEFT_WIDTH)
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(1, 1, 1, 1)
-        lv.setSpacing(0)
-        nav_title = QLabel("Navigator")
-        nav_title.setObjectName("sectionTitle")
-        lv.addWidget(nav_title)
+        lv.setContentsMargins(4, 4, 4, 4)
+        lv.setSpacing(4)
         self.navigator = Navigator(self.canvas)
-        lv.addWidget(self.navigator)
         self.history_panel = HistoryPanel()
         self.history_panel.step_chosen.connect(self.go_to_step)
-        lv.addWidget(self.history_panel, 1)
         self.metadata = MetadataPanel()
-        lv.addWidget(self.metadata, 2)
         self.export_panel = ExportPanel()
         self.export_panel.export_requested.connect(self.export_now)
         self.export_panel.show_requested.connect(self._show_export_folder)
-        lv.addWidget(self.export_panel)
+        self.left_sections = {}
+        for name, widget in (("Navigator", self.navigator), ("History", self.history_panel),
+                             ("Metadata", self.metadata), ("Export", self.export_panel)):
+            section = self.left_sections[name] = Section(name, flush=True)
+            section.body.addWidget(widget)
+            lv.addWidget(section)
+        self.left_filler = QWidget()
+        self.left_filler.setObjectName("row")
+        lv.addWidget(self.left_filler)
         h.addWidget(left)
 
         self.centre = QStackedWidget()
@@ -191,7 +195,12 @@ class EditorView(QWidget):
         self.histogram.graph.value_of = lambda key: self.work[key]
         self.histogram.graph.changed.connect(self.tools._tone)
         self.histogram.graph.committed.connect(lambda key: self.commit(key, None))
-        rv.addWidget(self.histogram)
+        self.histogram_section = Section("Histogram", flush=True)
+        self.histogram_section.body.addWidget(self.histogram)
+        line = QHBoxLayout()
+        line.setContentsMargins(4, 0, 4, 0)
+        line.addWidget(self.histogram_section)
+        rv.addLayout(line)
         self.reset_button = button("Reset all", "All edits back to those of a new photo")
         self.reset_button.clicked.connect(self.reset_all)
         line = QHBoxLayout()
@@ -201,10 +210,60 @@ class EditorView(QWidget):
         h.addWidget(right)
         self.left_panel, self.right_panel = left, right
 
+        self._build_sections()
+
         self.status = StatusBar()
         self.status.fit_button.clicked.connect(self.canvas.fit)
         self.status.before_button.clicked.connect(lambda: self.set_before(not self.canvas.split))
         v.addWidget(self.status)
+
+    # ---- the boxes of the two sidebars, which remember whether they are open
+
+    def _build_sections(self):
+        tools = self.tools
+        self.sections = {s.title: s for s in (*self.left_sections.values(), tools.lens_section, tools.rotate_section,
+                                              tools.perspective_section, tools.crop_section, tools.scale_section,
+                                              tools.frame_section, tools.card_section, tools.wb_section, tools.tone,
+                                              self.histogram_section)}
+        try:
+            opened = set(json.loads(self.sections_path().read_text()))
+        except (OSError, ValueError, TypeError):
+            opened = set()                  # the first start: all closed
+        for name, section in self.sections.items():
+            section.set_open(name in opened)
+            section.toggled.connect(lambda on, s=section: self._section_toggled(s))
+        self._share_left()
+
+    def sections_path(self):
+        return Path(self.settings.path or SETTINGS_PATH).parent / "editor_sections.json"
+
+    def _section_toggled(self, section):
+        self._share_left()
+        try:
+            path = self.sections_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps([name for name, s in self.sections.items() if s.is_open]))
+        except OSError as e:
+            log.warning("the open boxes could not be remembered: %s", e)
+        if section.is_open and self.tools.isAncestorOf(section):
+            QTimer.singleShot(50, lambda: self._reveal(section))
+
+    def _share_left(self):
+        """History and Metadata share the room that is free in the left sidebar while they are open."""
+        layout = self.left_panel.layout()
+        grow = {"History": 1, "Metadata": 2}
+        for name, section in self.left_sections.items():
+            layout.setStretchFactor(section, grow.get(name, 0) if section.is_open else 0)
+        free = not any(self.left_sections[name].is_open for name in grow)
+        self.left_filler.setVisible(free)
+        layout.setStretchFactor(self.left_filler, 1 if free else 0)
+
+    def _reveal(self, section):
+        """Scroll until the box just opened is in view, keeping its title on the screen."""
+        bar = self.scroll.verticalScrollBar()
+        needed = section.y() + section.height() - self.scroll.viewport().height()
+        if needed > bar.value():
+            bar.setValue(min(needed, section.y()))
 
     def _error_page(self):
         page = QWidget()
@@ -446,6 +505,10 @@ class EditorView(QWidget):
         return w / h
 
     def as_shot(self):
+        """(temperature, tint) the White balance tool starts at: the camera's, or the card profile's."""
+        profile = self.work.get("card") if self.work else None
+        if profile and not self.picture.developed:
+            return self.picture.wb.from_mul(profile["mul"])
         return self.picture.as_shot
 
     def preview(self, change):
@@ -524,8 +587,118 @@ class EditorView(QWidget):
 
     # ================================================================ tool modes
 
+    # ---- colour card (spec 6.11)
+
+    def card_folder(self):
+        return Path(self.settings.path or SETTINGS_PATH).parent / "card_profiles"
+
+    def saved_cards(self):
+        return card.saved(self.card_folder())
+
+    def use_card(self, profile):
+        """Use a profile (None: the camera's own colour) for this photo."""
+        if self.picture is None or self.picture.developed or profile == self.work["card"]:
+            return
+        if profile is None:
+            self.apply("card", "Colour card off",
+                       lambda e: e.update(card=None, exposure=0.0, wb=dict(params.WB_DEFAULT)), merge=False)
+            return
+        camera = str(self.picture.raw.meta.get("Model", ""))
+        if profile["camera"] != camera:
+            self.message(f"{profile['name']} was made with the {profile['camera'] or 'unknown camera'}, this photo "
+                         f"with the {camera or 'unknown camera'}: not applied.", warn=True)
+            self.tools.update_from()
+            return
+        exposure, difference = card.exposure_for(profile, self.picture.raw.meta)
+        self.apply("card", f"Colour card: {profile['name']}",
+                   lambda e: e.update(card=copy.deepcopy(profile), exposure=exposure, wb=dict(params.WB_DEFAULT)),
+                   merge=False)
+        if difference:
+            self.message(f"Shutter, aperture or ISO differ from the card shot: exposure corrected by "
+                         f"{difference:+.2f} EV.")
+
+    def set_card_type(self, name):
+        if self.mode is not None and self.mode.name == "card":
+            self.mode.set_card(name)
+
+    def request_card_fit(self, mode):
+        self.worker.request("card", {"edits": copy.deepcopy(self.work), "points": copy.deepcopy(mode.points),
+                                     "card": mode.card, "file": self._file, "token": mode.token})
+
+    def card_state_changed(self):
+        self.tools.update_from()
+        self.canvas.update()
+        if self.mode is not None and self.mode.name == "card":
+            self._show_card_box()
+
+    def _show_card_box(self):
+        """The report and the buttons must be on the screen; after the panel has taken its new height."""
+        QTimer.singleShot(50, lambda: self.scroll.ensureWidgetVisible(self.tools.card_apply, 0, 12))
+
+    def _card_done(self, answer):
+        mode = self.mode
+        if (answer["file"] != self._file or mode is None or mode.name != "card" or answer["token"] != mode.token):
+            return
+        mode.result, mode.error = answer.get("result"), answer.get("error", "")
+        self.card_state_changed()
+
+    def ask_card_name(self, suggested):
+        name, ok = QInputDialog.getText(self, "Card profile", "Name of the profile:", text=suggested)
+        return name.strip() if ok else ""
+
+    def apply_card(self):
+        """Save the profile of the calibration and use it on this photo."""
+        mode = self.mode
+        if mode is None or mode.name != "card" or not mode.can_apply():
+            return False
+        short = card.CARDS[mode.card]["name"].split(" (")[0]
+        name = self.ask_card_name(f"{datetime.now():%Y-%m-%d %H.%M} {short}")
+        if not name or self.mode is not mode:
+            return False
+        meta = self.picture.raw.meta
+        try:
+            name = card.free_name(self.card_folder(), name)
+            profile = card.make(name, mode.card, str(meta.get("Model", "")), meta, mode.result)
+            card.save(self.card_folder(), profile)
+        except card.CardError as e:
+            dialogs.warn(self, "Colour card", str(e))
+            return False
+        self.finish_mode(False)
+        self.use_card(profile)
+        return True
+
+    def rename_card(self):
+        current = self.work["card"] if self.work else None
+        if not current:
+            return
+        name = self.ask_card_name(current["name"])
+        if not name or name == current["name"]:
+            return
+        try:
+            name = card.rename(self.card_folder(), current["name"], name)
+        except card.CardError as e:
+            dialogs.warn(self, "Colour card", str(e))
+            return
+        profile = next((p for p in self.saved_cards() if p["name"] == name), None)
+        if profile:
+            self.apply("card", f"Colour card: {name}", lambda e: e.update(card=profile), merge=False)
+
+    def delete_card(self):
+        current = self.work["card"] if self.work else None
+        if not current:
+            return
+        try:
+            card.delete(self.card_folder(), current["name"])
+        except card.CardError as e:
+            dialogs.warn(self, "Colour card", str(e))
+            return
+        self.message(f"Deleted the saved profile {current['name']}. This photo keeps its copy.")
+        self.tools.update_from()
+
     def start_mode(self, name):
         if self.picture is None or self.mode is not None and self.mode.name == name:
+            return
+        if name == "card" and self.picture.developed:
             return
         if self.mode is not None:
             self.finish_mode(False)
@@ -535,6 +708,8 @@ class EditorView(QWidget):
         elif name == "crop":
             self.mode = CropMode(self)
             self.tools.fill_ratios(self.mode.ratio, self.work["perspective"]["real_size"])
+        elif name == "card":
+            self.mode = CardMode(self, self.tools.card_type.currentData())
         else:
             self.mode = PickerMode(self)
         self.canvas.mode = self.mode
@@ -542,9 +717,13 @@ class EditorView(QWidget):
             self.canvas.margin = self.mode.margin
             self.canvas.fit()
         self.canvas.setFocus()
+        if name == "card":
+            self.canvas.fit()
         self._sync()
         if name == "crop":
             self.update_crop_info()
+        elif name == "card":
+            self._show_card_box()
 
     def toggle_picker(self):
         if self.mode is not None and self.mode.name == "wb":
@@ -561,6 +740,8 @@ class EditorView(QWidget):
         self._loupe_at = None
         self._drop_around()
         self.canvas.unsetCursor()
+        if mode.name == "card":
+            self.worker.cancel("card")
         if mode.margin is not None:
             self.canvas.margin = 18
         if keep and mode.name == "perspective":
@@ -570,7 +751,7 @@ class EditorView(QWidget):
             self.commit("crop")
         else:
             self.work = self.history.edits
-        if mode.margin is not None:
+        if mode.margin is not None or mode.name == "card":
             self.canvas.fit()
         self._sync()
 
@@ -614,7 +795,7 @@ class EditorView(QWidget):
     # ================================================================ pictures
 
     def _variant(self):
-        return "nocrop" if self.mode is not None and self.mode.name in ("perspective", "crop") else "final"
+        return "nocrop" if self.mode is not None and self.mode.name in ("perspective", "crop", "card") else "final"
 
     def refresh(self):
         """Ask for every picture the screen needs; what is already there is not asked again."""
@@ -1067,6 +1248,8 @@ class EditorView(QWidget):
                 return                  # an open corner frame takes Enter and Esc wherever the focus is
             if event.key() == Qt.Key.Key_Escape:
                 self.finish_mode(False)
+                return
+            if self.mode.name == "card" and self.mode.key(self.canvas, event):
                 return
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.mode.name != "wb":
                 self.finish_mode(True)

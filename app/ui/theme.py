@@ -64,6 +64,18 @@ QLabel#panelTitle {{
     font-size: 14px;
     padding: 6px 8px;
 }}
+QFrame#sectionBox {{
+    border: 1px solid {PANEL_BORDER};
+    border-radius: 4px;
+}}
+QFrame#panel QPushButton#sectionHead {{
+    border: none;
+    text-align: left;
+    padding: 4px 8px;
+}}
+QFrame#panel QPushButton#sectionHead:disabled {{
+    color: {BUTTON_DISABLED_TEXT};
+}}
 QLabel#sectionTitle {{
     color: {TEXT_DIM};
     font-size: 14px;

@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """The fixed processing order (spec 5.3) and what can be kept between two renders (spec 5.5, 5.6). No Qt.
 
 A Renderer turns (edits, variant, scale, rectangle) into pixels. Preview, zoomed view and export all go through the
@@ -18,7 +18,7 @@ from collections import OrderedDict
 
 import numpy as np
 
-from app.editor import accel, colour, geometry, lens, params
+from app.editor import accel, card, colour, geometry, lens, params
 
 CLARITY_LONG = 1536
 TILE_ROWS = 1024
@@ -45,6 +45,7 @@ class Picture:
         self.wb = colour.WhiteBalance(raw.cam_xyz, tuning["wb_tint_scale"])
         self.as_shot = self.wb.from_mul(raw.mul)
         self.curve = colour.identity_lut() if self.developed else colour.base_curve_lut(tuning["base_curve"])
+        self.flat = None if self.developed else colour.flat_lut()        # the look of a card profile (spec 6.11)
         self._grids = OrderedDict()
         self._lens = {}
         self._lock = threading.RLock()           # the render and the export thread share the lens data
@@ -109,15 +110,21 @@ class Renderer:
         pic, tu = self.picture, self.picture.tuning
         tp = accel.ToneParams()
         wb = edits["wb"]
+        profile = None if pic.developed else edits.get("card")
+        mul = None
         if wb["mode"] == "custom":
-            tp.wb = (pic.wb.to_mul(wb["temp"], wb["tint"]) / pic.raw.mul).astype(np.float32)
-        tp.matrix = pic.cam_matrix.astype(np.float32)
-        tp.gain = float(2.0 ** (edits["exposure"] + tu["base_exposure"]))
-        tp.mid = tu["middle_grey"]
+            mul = pic.wb.to_mul(wb["temp"], wb["tint"])
+        elif profile:
+            mul = np.array(profile["mul"])
+        if mul is not None:
+            tp.wb = (mul / pic.raw.mul).astype(np.float32)
+        tp.matrix = (np.array(profile["matrix"]) if profile else pic.cam_matrix).astype(np.float32)
+        tp.gain = float(2.0 ** (edits["exposure"] + (0.0 if profile else tu["base_exposure"])))
+        tp.mid = 0.18 if profile else tu["middle_grey"]
         tp.lift = edits["black"] / 100.0 * tu["black_range"]
         tp.contrast = edits["contrast"] / 100.0 * tu["contrast_strength"]
         tp.contrast_width = tu["contrast_width"]
-        tp.white = pic.white
+        tp.white = math.log2(1.0 / 0.18) if profile else pic.white
         c = edits["clarity"] / 100.0
         tp.clarity = c * (tu["clarity_strength"] if c > 0 else tu["clarity_soften"])
         tp.clarity_low, tp.clarity_high = tu["clarity_protect_low"], tu["clarity_protect_high"]
@@ -127,7 +134,7 @@ class Renderer:
         tp.structure = s * (tu["structure_strength"] if s > 0 else tu["structure_soften"]) * min(1.0, exact)
         tp.structure_eps = tu["structure_edge"] ** 2
         tp.structure_noise = tu["structure_noise"]
-        tp.curve = pic.curve
+        tp.curve = pic.flat if profile else pic.curve
         tp.out_matrix = colour.from_working(space).astype(np.float32)
         xyz = colour.ADOBE_XYZ if space == colour.ADOBE else colour.SRGB_XYZ
         tp.out_luma = xyz[1].astype(np.float32)
@@ -136,14 +143,14 @@ class Renderer:
         if stops.any():                 # sRGB's red, green and blue, whatever the space of the output
             to_srgb = colour.from_working(colour.SRGB) @ np.linalg.inv(colour.from_working(space))
             tp.channels = (np.linalg.inv(to_srgb) @ np.diag(2.0 ** stops) @ to_srgb).astype(np.float32)
-        tp.saturation = tu["base_saturation"]
+        tp.saturation = 1.0 if profile else tu["base_saturation"]
         return tp
 
     def _clarity_coefficients(self, edits, geo):
         """(h, w, 2) slope and offset of the guided filter on the small copy of the whole picture."""
         import cv2
         key = _key(self._geom_key(edits, geo.variant, geo), geo.variant, edits["wb"], edits["exposure"],
-                   edits["black"], edits["contrast"])
+                   edits["black"], edits["contrast"], edits.get("card"))
         if key in self._clarity:
             self._clarity.move_to_end(key)
             return self._clarity[key]
@@ -223,6 +230,42 @@ class Renderer:
         mul = self.picture.raw.mul * (mean[1] / mean)
         temp, tint = self.picture.wb.from_mul(mul)
         return float(temp), float(max(-200.0, min(200.0, tint)))
+
+
+    def measure_card(self, edits, points, name):
+        """Fit a profile to the card whose corner patches are at `points` (fractions of the picture as shown with
+        lens correction and rotation). Returns card.fit's dictionary plus "squares" (24 x 4 corners, fractions),
+        "clipped" (24 flags). Raises card.CardError."""
+        geo = self.geometry(edits, "nocrop")
+        W, H = scaled_dims(geo, 1.0)
+        corners = [(x * W, y * H) for x, y in points]
+        best = None
+        for turn in card.turns(corners):
+            centres, half = card.patches(turn)
+            values, clipped, squares = [], [], []
+            for (x, y), r in zip(centres, half):
+                side = max(3, int(round(2 * r)))
+                x0, y0 = int(round(x - side / 2)), int(round(y - side / 2))
+                if x0 < 0 or y0 < 0 or x0 + side > W or y0 + side > H:
+                    raise card.CardError("A part of the card is outside the picture.")
+                a = self.backend.array(self._warp(edits, geo, 1.0, (x0, y0, side, side), keep=False))
+                inside = a[..., 3] >= 0
+                if not inside.any():
+                    raise card.CardError("A part of the card is outside the picture.")
+                values.append(np.median(a[..., :3][inside], axis=0))
+                clipped.append(bool((a[..., 3][inside] > 0.5).mean() > card.CLIPPED_SHARE))
+                squares.append([[x0 / W, y0 / H], [(x0 + side) / W, y0 / H],
+                                [(x0 + side) / W, (y0 + side) / H], [x0 / W, (y0 + side) / H]])
+            try:
+                result = card.fit(values, name, self.picture.raw.mul, self.picture.cam_matrix, clipped)
+            except card.CardError as e:
+                error = e
+                continue
+            if best is None or result["de"].mean() < best["de"].mean():
+                best = dict(result, squares=squares, clipped=clipped)
+        if best is None:
+            raise error
+        return best
 
 
 def scaled_dims(geo, z):

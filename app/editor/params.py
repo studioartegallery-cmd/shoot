@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """The edits of one photo: a plain dictionary of JSON values (spec 7.2 "edits"). No Qt.
 
 Coordinates are fractions (0 to 1) of the full-resolution picture they belong to, never of a preview:
@@ -7,6 +7,8 @@ Coordinates are fractions (0 to 1) of the full-resolution picture they belong to
 
 import copy
 import math
+
+from app.editor import card
 
 LENS_DEFAULT = {"on": True, "distortion": True, "vignetting": True, "tca": True, "distortion_amount": 100,
                 "vignetting_amount": 100, "profile": None, "manual": 0}
@@ -26,6 +28,7 @@ def defaults(lens_on=True, frame_on=True, frame_width_mm=20.0, frame_color="#fff
     frame = dict(FRAME_DEFAULT, on=bool(frame_on), width_mm=float(frame_width_mm), color=str(frame_color))
     return {"lens": lens, "rotation": 0, "perspective": copy.deepcopy(PERSPECTIVE_DEFAULT),
             "crop": dict(CROP_DEFAULT), "scale": dict(SCALE_DEFAULT), "frame": frame, "wb": dict(WB_DEFAULT),
+            "card": None,
             "exposure": 0.0, "red": 0.0, "green": 0.0, "blue": 0.0, "black": 0, "contrast": 0, "clarity": 0, "structure": 0}
 
 
@@ -128,6 +131,9 @@ def clean(data, base=None):
     elif isinstance(wb, dict) and wb.get("mode") == "asshot":
         out["wb"] = dict(WB_DEFAULT)
 
+    if "card" in data:                  # a copy of the whole profile (spec 7.2), or None
+        out["card"] = card.clean(data["card"]) if data["card"] else None
+
     out["exposure"] = round(float(_num(data.get("exposure"), out["exposure"], -3, 3)), 2)
     for k in ("black", "contrast", "clarity", "structure"):
         out[k] = int(round(_num(data.get(k), out[k], -100, 100)))
@@ -149,6 +155,7 @@ def without_tone(edits):
     """The "Before" picture (spec 4.7): all tone settings at zero, the geometry kept."""
     e = copy.deepcopy(edits)
     e["wb"] = dict(WB_DEFAULT)
+    e["card"] = None
     for k in TONES:
         e[k] = 0.0 if k == "exposure" or k in CHANNELS else 0
     return e

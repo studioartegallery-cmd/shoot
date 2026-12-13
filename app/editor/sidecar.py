@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The .sht file (spec chapter 7): all edits and the history of one photo, as JSON. The photo is never touched. No Qt.
 The "raw" entry of the file names the photo, also when it is a JPEG, PNG or WebP."""
 
@@ -16,7 +16,7 @@ from app.editor import VERSION
 log = logging.getLogger("shoot.editor")
 
 EXTENSION = ".sht"
-FORMAT, FORMAT_VERSION = "shoot-edit", 1
+FORMAT, FORMAT_VERSION = "shoot-edit", 2      # 2: a file that uses a card profile; all others stay 1
 RAW_SUFFIXES = (".cr3", ".cr2", ".crw", ".dng", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -107,7 +107,9 @@ def matches(data, size, sha256):
 
 def document(raw, edits, history, last_export, created=None):
     now = datetime.now().isoformat(timespec="seconds")
-    return {"format": FORMAT, "format_version": FORMAT_VERSION, "shoot_version": VERSION, "raw": raw,
+    steps = history.get("steps", []) if isinstance(history, dict) else []
+    with_card = edits.get("card") or any((s.get("edits") or {}).get("card") for s in steps)
+    return {"format": FORMAT, "format_version": FORMAT_VERSION if with_card else 1, "shoot_version": VERSION, "raw": raw,
             "created": created or now, "modified": now, "edits": copy.deepcopy(edits), "history": history,
             "last_export": copy.deepcopy(last_export)}
 

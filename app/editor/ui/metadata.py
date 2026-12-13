@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """The metadata of the open photo, in the left sidebar above Export: first what one usually looks for, then everything
 exiftool finds, by its group. exiftool runs beside the window (QProcess), so a large file does not hold it up. The text
 can be selected and copied."""
@@ -11,7 +11,7 @@ import shutil
 
 from PySide6.QtCore import QProcess
 from PySide6.QtGui import QTextOption
-from PySide6.QtWidgets import QLabel, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
 from app.ui import theme
 
@@ -89,9 +89,6 @@ class MetadataPanel(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        title = QLabel("Metadata")
-        title.setObjectName("sectionTitle")
-        v.addWidget(title)
         self.view = QTextBrowser()
         self.view.setOpenLinks(False)
         self.view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)

@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The pixel work (spec 5.3, 5.6): on the graphics card through OpenCL, and the same maths with NumPy and OpenCV on the
 processor. No Qt. The two give the same result within a small tolerance.
 
@@ -243,6 +243,10 @@ class CpuBackend:
 
     def t_array(self, t):
         return t
+
+    def array(self, geom):
+        """What warp made, as an array (h, w, 4)."""
+        return geom
 
     def finish(self, lin, t, tp, geom, bits=8, dither=False, offset=(0, 0)):
         """(h, w, 4) uint8 or uint16; alpha is 0 where there is no picture."""
@@ -717,6 +721,9 @@ class GpuBackend:
 
     def t_array(self, t):
         return self._download(t.buf, (t.h, t.w), np.float32)
+
+    def array(self, geom):
+        return self._download(geom.buf, (geom.h, geom.w, 4), np.float32)
 
     def _guided(self, t, r, eps):
         w, h = t.w, t.h

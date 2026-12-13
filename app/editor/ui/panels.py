@@ -1,21 +1,15 @@
-# 1.0
+# 1.1
 """The panels around the image (spec 4.3, 4.5, chapter 8): history, export, histogram and the status bar."""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QLabel, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QFileDialog, QFrame, QLabel, QListWidget, QListWidgetItem,
                                QProgressBar, QSizePolicy, QVBoxLayout, QHBoxLayout, QWidget)
 
 from app.editor import colour, export
 from app.editor.ui.histogram_drag import DragHistogram
-from app.editor.ui.widgets import NumberBox, button, check, dim_label, row
+from app.editor.ui.widgets import Combo, NumberBox, button, check, dim_label, row
 from app.ui import theme
-
-
-def title(text):
-    label = QLabel(text)
-    label.setObjectName("sectionTitle")
-    return label
 
 
 def box():
@@ -43,7 +37,6 @@ class HistoryPanel(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        v.addWidget(title("History"))
         self.list = QListWidget()
         self.list.setObjectName("history")
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -80,14 +73,12 @@ class ExportPanel(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 6)
         outer.setSpacing(0)
-        outer.addWidget(title("Export"))
         w, v = box()
         outer.addWidget(w)
 
-        self.format = QComboBox()
+        self.format = Combo()
         for key in export.FORMATS:
             self.format.addItem(export.FORMAT_NAMES[key], key)
-        self.format.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         v.addLayout(row(dim_label("Format"), None, self.format))
         self.quality_row = QWidget()
         self.quality_row.setObjectName("row")
@@ -101,10 +92,9 @@ class ExportPanel(QWidget):
         q.addStretch(1)
         q.addWidget(self.quality)
         v.addWidget(self.quality_row)
-        self.space = QComboBox()
+        self.space = Combo()
         for key in colour.SPACES:
             self.space.addItem("sRGB" if key == colour.SRGB else "Adobe RGB (1998)", key)
-        self.space.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         v.addLayout(row(dim_label("Colour space"), None, self.space))
         self.ig = check("Instagram copies")
         self.ig_9x16 = check("9:16")
@@ -207,7 +197,6 @@ class HistogramBox(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addWidget(title("Histogram"))
         w, v = box()
         outer.addWidget(w)
         self.buttons = {}

@@ -1,4 +1,4 @@
-# 4.1
+# 4.2
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -57,11 +57,12 @@ camera are saved but not opened anywhere, and messages wait. File > Open and Ope
 """
 
 import logging
+import subprocess
 import time
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout,
                                QWidget)
 
@@ -948,6 +949,8 @@ class MainWindow(QMainWindow):
             self.editor.shutdown()
         log.info("closing")
         t0 = time.monotonic()
+        if self.state == CONNECTED:
+            remind_camera_off()
         self._set_state(CLOSING)
         self.timer.stop()
         self.hide()                     # looks closed at once; the camera is switched back during this call
@@ -966,6 +969,18 @@ class MainWindow(QMainWindow):
             log.exception("closing: stopping the worker failed")
         log.info("closed after %.1f s", time.monotonic() - t0)
         event.accept()
+
+
+def remind_camera_off():
+    """A desktop message that stays up after Shoot has closed; the closing does not wait for it."""
+    if QGuiApplication.platformName() == "offscreen":       # the tests
+        return
+    try:
+        subprocess.Popen(["notify-send", "-u", "critical", "-a", "Shoot", "Switch the camera off",
+                          "It is still on. Switched off, it saves its battery, and may charge over the cable."],
+                         start_new_session=True)
+    except OSError as e:
+        log.warning("the reminder to switch the camera off could not be shown: %s", e)
 
 
 class _CameraAccess:
