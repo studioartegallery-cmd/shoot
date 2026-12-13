@@ -670,6 +670,9 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda checked=False, path=p: self.open_in_editor_view(path))
         if not items:
             self.recent_menu.addAction("No files yet").setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Clear list").triggered.connect(lambda: recent.clear(self._recent_path()))
 
     def _ask_file(self):
         name, _ = QFileDialog.getOpenFileName(

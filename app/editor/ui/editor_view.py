@@ -268,6 +268,9 @@ class EditorView(QWidget):
             a.triggered.connect(lambda checked=False, path=p: self.open_file(path))
         if not items:
             self.recent_menu.addAction("No files yet").setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Clear list").triggered.connect(lambda: recent.clear(self.recent_path()))
 
     def recent_path(self):
         return Path(self.settings.path or SETTINGS_PATH).parent / "recent.json"

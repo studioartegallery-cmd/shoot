@@ -29,7 +29,15 @@ def shown(entry):
 
 def add(path, entry):
     entry = Path(entry)
-    items = [entry] + [p for p in load(path) if p != entry]
+    _write(path, [entry] + [p for p in load(path) if p != entry])
+
+
+def clear(path):
+    """Empty the list (File > Open recent > Clear list). The photos and their edit files are not touched."""
+    _write(path, [])
+
+
+def _write(path, items):
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
     try:

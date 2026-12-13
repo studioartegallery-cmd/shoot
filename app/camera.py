@@ -1,4 +1,4 @@
-# 1.18
+# 1.19
 """Shoot camera layer (spec 5.2, 5.3, 11.3): the camera worker process and its client.
 
 Two halves in one file:
@@ -121,6 +121,8 @@ Rev 1.17 (10 December 2026): the zoom values, the position grid and the lens pos
 
 Rev 1.18: the focal length the lens is set to, from live view block type 33 (4 bytes, millimetres; seen on the R50,
 10 December 2026), read with the lens position and sent as the event "focal_length".
+Rev 1.19 (13 December 2026): when the camera was not ready at the first connect, the worker's own reconnect had no
+folder, and the photos of the camera's shutter button were not fetched. What connect is given is now kept first.
 """
 
 import fcntl
@@ -1266,6 +1268,7 @@ class _Worker:
     def queue_camera_file(self, folder, name):
         if not self.download_folder:
             log.warning("new file %s/%s on the camera but no download folder is set", folder, name)
+            self.keep(folder, name)             # fetched as soon as there is a folder
             self.emit("error", message=f"new file {name} on the camera, but no download folder is set")
             return
         if self.group is None:
@@ -1433,7 +1436,8 @@ class _Worker:
         """After the camera was lost: try again every 2 seconds, one try each time (spec 11.4)."""
         self.next_reconnect = time.monotonic() + 2.0
         try:
-            self.cmd_connect(live_view=self.resume_live, tries=1)
+            self.cmd_connect(live_view=self.resume_live, tries=1,
+                             fps=1.0 / self.min_interval if self.min_interval else None)
             self._claim_told = False
         except Exception as e:
             log.debug("reconnect failed: %s", e)
@@ -1444,6 +1448,15 @@ class _Worker:
     # ---- commands
 
     def cmd_connect(self, live_view=True, download_folder=None, position=None, rescue_folder=None, tries=4, fps=None):
+        # What the caller gives is kept before anything can fail: when the camera is not ready now, try_reconnect()
+        # connects later with none of it, and the photos of the camera's own button still need their folder.
+        if download_folder:
+            self.download_folder = str(download_folder)
+            self.make_folder(self.download_folder, "destination folder")
+        if rescue_folder:
+            self.rescue_folder = str(rescue_folder)
+        if position:
+            self.af_position = (int(position[0]), int(position[1]))
         if self.connected:
             settings = self.read_all()
             self.remember_values(settings)
@@ -1462,14 +1475,7 @@ class _Worker:
             self.close_camera()
             raise
         self.remember_values(settings)
-        if download_folder:
-            self.download_folder = str(download_folder)
-            self.make_folder(self.download_folder, "destination folder")
-        if rescue_folder:
-            self.rescue_folder = str(rescue_folder)
-        if position:
-            self.af_position = (int(position[0]), int(position[1]))
-        elif self.af_position is None:
+        if self.af_position is None:
             self.af_position = self.profile.centre
         self.connected = True
         self.zoom = False

@@ -477,10 +477,17 @@ def main():
     check("F focuses again", shoots == ["af"], str(shoots))
     check("Open recent has the file", recent.load(TMP / "cfg" / "recent.json")[0] == last)
     win._fill_recent()
-    names = [x.text().split()[0] for x in win.recent_menu.actions()]
+    names = [x.text().split()[0] for x in win.recent_menu.actions() if "—" in x.text()]
     check("... named by its .sht, one line per photo; a photo without one keeps its RAW name",
           names[0] == last.with_suffix(".sht").name and last.name not in names
           and recent.shown(TMP / "none.CR3").name == "none.CR3", str(names))
+
+    remembered = (TMP / "cfg" / "recent.json").read_text()
+    win.recent_menu.actions()[-1].trigger()
+    win._fill_recent()
+    check("Clear list: Open recent is empty, the photos stay", [x.text() for x in win.recent_menu.actions()] == ["No files yet"]
+          and recent.load(TMP / "cfg" / "recent.json") == [] and last.exists() and last.with_suffix(".sht").exists())
+    (TMP / "cfg" / "recent.json").write_text(remembered)
 
     win.open_in_editor_view(last)
     ed = win.editor
