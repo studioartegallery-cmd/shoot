@@ -1,4 +1,4 @@
-# 1.3
+# 1.4
 """The right sidebar (spec 6.8, 6.4, Phase 7): the histogram and the last shot.
 
 Histogram
@@ -12,6 +12,8 @@ Last shot
   - the preview as a thumbnail (a click opens the photo in the editor), the file name, the time, the exposure the camera
     wrote into the file (shutter, aperture, ISO: exact, also with ISO Auto), buttons "Open in editor" and "Show in folder"
     and the number of shots in today's folder.
+
+Rev 1.4: the button "Edit" next to "Open" (signal edit_requested): the last shot in Shoot's own editor.
 
 No camera, no files and no settings are touched here: the window feeds frames (feed_live), saved shots (show_saved) and
 the day count (set_shots_today), and reacts to the signals open_requested and folder_requested.
@@ -76,6 +78,7 @@ class ClickLabel(QLabel):
 class RightSidebar(QFrame):
     open_requested = Signal(object)         # Path of the photo to open in the editor
     folder_requested = Signal(object)       # Path of the folder to show
+    edit_requested = Signal(object)         # Path of the photo for Shoot's own editor
 
     def __init__(self, parent=None, clock=time.monotonic):
         super().__init__(parent)
@@ -89,6 +92,7 @@ class RightSidebar(QFrame):
         self._shot = None                   # {"path", "folder", "name"} of the last shot
         self._buttons = {}
         self._values = {}
+        self._names = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 8)
@@ -138,11 +142,16 @@ class RightSidebar(QFrame):
         self.open_button.setObjectName("histBtn")
         self.open_button.setToolTip("Open the last shot in the editor")
         self.open_button.clicked.connect(self._open)
+        self.edit_button = QPushButton("Edit")
+        self.edit_button.setObjectName("histBtn")
+        self.edit_button.setToolTip("Edit the last shot here")
+        self.edit_button.clicked.connect(self._edit)
         self.folder_button = QPushButton("Show folder")
         self.folder_button.setObjectName("histBtn")
-        self.folder_button.setToolTip("Show the day folder of the last shot")
+        self.folder_button.setToolTip("Show the folder of the last shot")
         self.folder_button.clicked.connect(self._folder)
         row.addWidget(self.open_button)
+        row.addWidget(self.edit_button)
         row.addWidget(self.folder_button)
         s.addLayout(row)
         layout.addWidget(shot)
@@ -189,6 +198,7 @@ class RightSidebar(QFrame):
         h.addWidget(name)
         h.addWidget(value, 1)
         self._values[key] = value
+        self._names[key] = name
         return widget
 
     def _set_value(self, key, text, warn=False, dim=False):
@@ -295,17 +305,25 @@ class RightSidebar(QFrame):
             self.set_shots_today(shots_today)
         self._show_histogram()
 
+    def set_count_label(self, text):
+        self._names["today"].setText(text)
+
     def set_shots_today(self, n):
         self._set_value("today", str(n))
 
     def _show_last_shot_buttons(self, on):
         self.open_button.setEnabled(on)
+        self.edit_button.setEnabled(on)
         self.folder_button.setEnabled(on)
         self.thumb.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
 
     def _open(self):
         if self._shot:
             self.open_requested.emit(self._shot["path"])
+
+    def _edit(self):
+        if self._shot:
+            self.edit_requested.emit(self._shot["path"])
 
     def _folder(self):
         if self._shot:

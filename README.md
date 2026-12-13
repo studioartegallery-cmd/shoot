@@ -6,7 +6,8 @@
 </p>
 
 Tethered shooting for Canon cameras on Linux: see the camera's live picture on your computer, set the exposure, focus,
-take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB.
+take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB. Shoot also
+has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG and WebP files.
 
 **I made Shoot for my own two cameras and have tried it only on those. Use it at your own risk. There is no warranty and
 no promise of support.**
@@ -55,7 +56,7 @@ its own memory only until the computer has saved it. This also applies to photos
 
    ```sh
    sudo dnf install gcc make pkgconf-pkg-config curl xz python3-devel python3-pyside6 python3-numpy \
-                    libusb1-devel libtool-ltdl-devel libexif-devel
+                    libusb1-devel libtool-ltdl-devel libexif-devel perl-Image-ExifTool lensfun-devel
    ```
 
 2. Download this project, open a terminal in its folder and run:
@@ -64,11 +65,17 @@ its own memory only until the computer has saved it. This also applies to photos
    ./install.sh
    ```
 
-   It needs an internet connection and takes a few minutes. Shoot needs libgphoto2 2.5.34 or newer; if your system's is
+   It needs an internet connection and takes a few minutes. It also builds the part that corrects lenses (lensfunpy);
+   without `lensfun-devel` Shoot installs anyway, with no lens correction. Shoot needs libgphoto2 2.5.34 or newer; if your system's is
    older, the installer downloads it and builds it inside the project folder. Nothing outside that folder changes,
    apart from Python's usual download cache and the entry in your application menu.
 
 3. Start **Shoot!** from the application menu, or with `./run.sh`.
+
+The editor is fastest with a graphics card that offers OpenCL; without one it uses the processor, and the sliders react
+noticeably more slowly. It has been tried on an NVIDIA card.
+
+To update a copy you already have, run `git pull` and then `./install.sh` again.
 
 If you move the folder, delete `.venv` and `.gphoto` and run `./install.sh` again. To remove Shoot, run
 `./install_desktop.sh --remove` and delete the folder; settings are in `~/.config/shoot`, the log in
@@ -108,9 +115,15 @@ that focus. (With a lens switched to MF there is no autofocus at all: see "Lense
 
 ### Saving and editing
 
-Photos are saved in `~/Pictures/Canon RAW`, in a folder for each day. In Settings you can change the folder, the file
-names and the editor. Shoot does not install any editor: you install the one you want, and the list in Settings shows
-those it finds.
+Photos are saved in the **Default Folder**, `~/Pictures/Canon RAW`, in a folder for each day. In Settings you can change
+that folder, the file names and the editor.
+
+For a job of its own, choose a **Session folder** at the bottom of the left sidebar: the photos, their edit files and
+the exports from Shoot's editor then all go straight into it. Shoot remembers it and names it in a small window when it
+starts. **Default** goes back to the Default Folder.
+
+Besides its own editor, Shoot can hand each photo to another one. It does not install any: you install the one you want,
+and the list in Settings shows those it finds.
 
 | Editor | In Shoot's list | Tried with Shoot |
 |---|---|---|
@@ -125,6 +138,36 @@ For any other editor, or one installed another way, choose "Custom command".
 - GIMP cannot read RAW files by itself: it may start darktable or RawTherapee to do it.
 - The ART Flatpak can only read files inside your home folder.
 - Bringing darktable's window to the front works on KDE only.
+
+## Shoot's editor
+
+Press **Edit** under the last shot, or use **File > Open** (Ctrl + O) for any RAW, JPEG, PNG, WebP or `.sht` file. The
+photo itself is never changed: the edits are kept beside it in a small `.sht` file, and **Export** writes a new picture.
+
+- **Geometry:** lens correction, rotate, perspective (with guides to straighten an artwork), crop, size in mm, cm,
+  inches or pixels, and a frame around the picture.
+- **Tone:** white balance, exposure, blacks, contrast, clarity, structure, and the exposure of red, green and blue.
+- **Histogram:** drag it sideways to change the picture.
+- **Export:** JPEG or PNG (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
+- **Metadata:** what the file says about the photo, in the left sidebar.
+
+New edits of a RAW photo start with lens correction and a white frame on; both can be turned off, and Settings holds
+these starting values. In a session folder exports go next to the photo, otherwise into an `export` folder beside it.
+
+In **perspective**, pull the guides out of the rulers onto the edges of the artwork. With the two guides of a corner
+in place, click near the corner: a magnified frame opens, and the arrow keys move the picture one pixel at a time
+(Shift: 10, Ctrl: 20). Enter keeps it, Esc takes it back.
+
+| Key in the editor | Action |
+|---|---|
+| Ctrl + O | Open |
+| Ctrl + S | Save the edits |
+| Ctrl + Shift + S | Save the edits under another name |
+| Ctrl + E | Export |
+| Ctrl + Z / Ctrl + Shift + Z | Undo / redo |
+| B | Before / after |
+| Mouse wheel | Zoom |
+| Ctrl + Q | Back to the camera |
 
 ## Known limits
 

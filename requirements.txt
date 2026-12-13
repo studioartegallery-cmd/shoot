@@ -1,4 +1,10 @@
-# Python packages Shoot needs (install.sh puts them into .venv). Two of the tests also need Pillow.
+# Python packages Shoot needs (install.sh puts them into .venv).
 PySide6
 numpy
 gphoto2==2.6.4
+# the editor (lensfunpy, for lens correction, is built by install.sh)
+rawpy
+opencv-python-headless
+pyopencl
+imagecodecs
+Pillow

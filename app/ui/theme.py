@@ -1,4 +1,4 @@
-# 1.7
+# 1.8
 """Shoot look (Phase 2, 3, 4): neutral dark grey around the image, light grey text, nothing coloured near the image,
 so colours in the picture can be judged. The only colour is the warning colour, used for warnings.
 Rev 1.2 (Phase 4): drop-downs, the Kelvin line edit, the large SHOOT button, the AF / MF indicator (MF drawn with a
@@ -10,6 +10,7 @@ Rev 1.4 (Phase 7): the histogram of the right sidebar: grey for brightness and m
 only colours besides the warning colour, and only inside the histogram graph, not on the image), and the small buttons of
 the right sidebar.
 Rev 1.6 (Phase 8): check boxes and line edits of the settings dialog.
+Rev 1.8: menus and the number fields of the dialog (both new with the editor), grey like everything else.
 Rev 1.5: bigger text (13 px to 16 px as the base, the other sizes in proportion) for a large screen."""
 
 BACKGROUND = "#262626"      # window and the area around the live image
@@ -202,6 +203,38 @@ QCheckBox:disabled {{
 }}
 QDialog QLabel {{
     background-color: transparent;
+}}
+QDialog QSpinBox, QDialog QDoubleSpinBox {{
+    background-color: {BUTTON};
+    border: 1px solid {PANEL_BORDER};
+    padding: 3px 6px;
+}}
+QMenuBar::item {{
+    background: transparent;
+    padding: 4px 12px;
+}}
+QMenuBar::item:selected {{
+    background: {BUTTON_HOVER};
+}}
+QMenu {{
+    background-color: {PANEL};
+    border: 1px solid {PANEL_BORDER};
+    padding: 4px 0px;
+}}
+QMenu::item {{
+    padding: 5px 40px 5px 28px;
+    background: transparent;
+}}
+QMenu::item:selected {{
+    background: {BUTTON_HOVER};
+}}
+QMenu::item:disabled {{
+    color: {BUTTON_DISABLED_TEXT};
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {PANEL_BORDER};
+    margin: 4px 8px;
 }}
 """
 

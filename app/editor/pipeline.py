@@ -1,0 +1,245 @@
+# 1.0
+"""The fixed processing order (spec 5.3) and what can be kept between two renders (spec 5.5, 5.6). No Qt.
+
+A Renderer turns (edits, variant, scale, rectangle) into pixels. Preview, zoomed view and export all go through the
+same code, so they show the same picture:
+  1. geometry: one warp from the decoded data (kept: a tone change does not redo it)
+  2. tone: white balance, colour, exposure, contrast, clarity, structure, base look, output colour space
+
+Clarity works on a broad scale, so its guided filter is computed once on a small copy of the whole finished picture
+(CLARITY_LONG pixels on the long side) and read from there by every render: the same result at any zoom and in the
+export. Structure works on the rendered pixels; its radius follows the render scale, so it is exact from 100 % up and
+an approximation below."""
+
+import json
+import math
+import threading
+from collections import OrderedDict
+
+import numpy as np
+
+from app.editor import accel, colour, geometry, lens, params
+
+CLARITY_LONG = 1536
+TILE_ROWS = 1024
+GEOMETRY_KEEP = 8
+
+
+def _key(*parts):
+    return json.dumps(parts, sort_keys=True, default=float)
+
+
+class Picture:
+    """The decoded photo as the renderers share it: the source data, the colour data and the lens."""
+
+    def __init__(self, raw, source, lensdb, tuning):
+        self.raw, self.source, self.lensdb = raw, source, lensdb
+        self.developed = raw.developed
+        self.white = 0.0                    # stops above middle grey that contrast leaves where it is; 0: none
+        if self.developed:                  # a finished picture: no base look, grey and white where they are
+            tuning = dict(tuning, base_exposure=0.0, base_saturation=1.0, middle_grey=0.18)
+            self.white = math.log2(1.0 / 0.18)
+        self.tuning = tuning
+        self.W, self.H = source.W, source.H
+        self.cam_matrix = colour.camera_to_working(raw.cam_xyz)
+        self.wb = colour.WhiteBalance(raw.cam_xyz, tuning["wb_tint_scale"])
+        self.as_shot = self.wb.from_mul(raw.mul)
+        self.curve = colour.identity_lut() if self.developed else colour.base_curve_lut(tuning["base_curve"])
+        self._grids = OrderedDict()
+        self._lens = {}
+        self._lock = threading.RLock()           # the render and the export thread share the lens data
+
+    def lens_info(self, settings):
+        profile = settings.get("profile")
+        key = _key(profile)
+        with self._lock:
+            if key not in self._lens:
+                self._lens[key] = lens.LensInfo(self.lensdb, self.raw.meta, profile)
+            return self._lens[key]
+
+    def lens_grid(self, settings):
+        key = _key(settings)
+        with self._lock:
+            if key not in self._grids:
+                info = self.lens_info(settings) if settings.get("on") else None
+                self._grids[key] = lens.build_grid(info, self.W, self.H, settings)
+                while len(self._grids) > 16:
+                    self._grids.popitem(last=False)
+            self._grids.move_to_end(key)
+            return self._grids[key]
+
+
+class Renderer:
+    """One per thread."""
+
+    def __init__(self, backend, picture, default_ppi=300.0):
+        self.backend, self.picture = backend, picture
+        self.default_ppi = default_ppi
+        self._geom = OrderedDict()
+        self._clarity = OrderedDict()
+
+    # ---- geometry
+
+    def geometry(self, edits, variant="final"):
+        return geometry.Geometry(self.picture.W, self.picture.H, edits, self.default_ppi, variant)
+
+    def _geom_key(self, edits, variant, geo):
+        crop = edits["crop"]["rect"] if variant == "final" else None
+        return _key(edits["lens"], edits["rotation"], edits["perspective"]["corners"],
+                    edits["perspective"]["guides_h"], edits["perspective"]["guides_v"], crop, geo.out_w, geo.out_h)
+
+    def _warp(self, edits, geo, z, rect, keep=True):
+        x, y, w, h = rect
+        key = _key(self._geom_key(edits, geo.variant, geo), geo.variant, z, rect)
+        if keep and key in self._geom:
+            self._geom.move_to_end(key)
+            return self._geom[key]
+        M = geo.render_to_base(z, x, y)
+        level, ss = sampling(M, w, h, len(self.picture.source.levels))
+        out = self.backend.warp(self.picture.source, level, M, self.picture.lens_grid(edits["lens"]), w, h, ss)
+        if keep:
+            self._geom[key] = out
+            while len(self._geom) > GEOMETRY_KEEP:
+                self._geom.popitem(last=False)
+        return out
+
+    # ---- tone
+
+    def tone_params(self, edits, geo, z, space):
+        pic, tu = self.picture, self.picture.tuning
+        tp = accel.ToneParams()
+        wb = edits["wb"]
+        if wb["mode"] == "custom":
+            tp.wb = (pic.wb.to_mul(wb["temp"], wb["tint"]) / pic.raw.mul).astype(np.float32)
+        tp.matrix = pic.cam_matrix.astype(np.float32)
+        tp.gain = float(2.0 ** (edits["exposure"] + tu["base_exposure"]))
+        tp.mid = tu["middle_grey"]
+        tp.lift = edits["black"] / 100.0 * tu["black_range"]
+        tp.contrast = edits["contrast"] / 100.0 * tu["contrast_strength"]
+        tp.contrast_width = tu["contrast_width"]
+        tp.white = pic.white
+        c = edits["clarity"] / 100.0
+        tp.clarity = c * (tu["clarity_strength"] if c > 0 else tu["clarity_soften"])
+        tp.clarity_low, tp.clarity_high = tu["clarity_protect_low"], tu["clarity_protect_high"]
+        s = edits["structure"] / 100.0
+        exact = tu["structure_radius"] * max(geo.out_w, geo.out_h) * z
+        tp.structure_radius = max(1, int(round(exact)))
+        tp.structure = s * (tu["structure_strength"] if s > 0 else tu["structure_soften"]) * min(1.0, exact)
+        tp.structure_eps = tu["structure_edge"] ** 2
+        tp.structure_noise = tu["structure_noise"]
+        tp.curve = pic.curve
+        tp.out_matrix = colour.from_working(space).astype(np.float32)
+        xyz = colour.ADOBE_XYZ if space == colour.ADOBE else colour.SRGB_XYZ
+        tp.out_luma = xyz[1].astype(np.float32)
+        tp.space = space
+        stops = np.array([edits[k] for k in params.CHANNELS], np.float64)
+        if stops.any():                 # sRGB's red, green and blue, whatever the space of the output
+            to_srgb = colour.from_working(colour.SRGB) @ np.linalg.inv(colour.from_working(space))
+            tp.channels = (np.linalg.inv(to_srgb) @ np.diag(2.0 ** stops) @ to_srgb).astype(np.float32)
+        tp.saturation = tu["base_saturation"]
+        return tp
+
+    def _clarity_coefficients(self, edits, geo):
+        """(h, w, 2) slope and offset of the guided filter on the small copy of the whole picture."""
+        import cv2
+        key = _key(self._geom_key(edits, geo.variant, geo), geo.variant, edits["wb"], edits["exposure"],
+                   edits["black"], edits["contrast"])
+        if key in self._clarity:
+            self._clarity.move_to_end(key)
+            return self._clarity[key]
+        z = min(1.0, CLARITY_LONG / max(geo.out_w, geo.out_h))
+        lw, lh = max(2, int(round(geo.out_w * z))), max(2, int(round(geo.out_h * z)))
+        geom = self._warp(edits, geo, z, (0, 0, lw, lh))
+        tp = self.tone_params(edits, geo, z, colour.SRGB)
+        tp.clarity = 0.0
+        lin, t = self.backend.linear(geom, tp)
+        t = self.backend.t_array(t)
+        tu = self.picture.tuning
+        r = max(1, int(round(tu["clarity_radius"] * max(lw, lh))))
+
+        def box(a):
+            return cv2.boxFilter(a, -1, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REPLICATE)
+
+        mean = box(t)
+        var = np.maximum(box(t * t) - mean * mean, 0)
+        a = var / (var + np.float32(tu["clarity_edge"] ** 2))
+        out = np.ascontiguousarray(np.dstack([box(a), box(mean * (1 - a))]).astype(np.float32))
+        self._clarity[key] = out
+        while len(self._clarity) > 6:
+            self._clarity.popitem(last=False)
+        return out
+
+    # ---- rendering
+
+    def render(self, edits, variant="final", z=1.0, rect=None, space=colour.SRGB, bits=8, dither=False, keep=True,
+               outside=False):
+        """The picture (without frame) at scale z, or the rectangle (x, y, w, h) of that scaled picture.
+        Returns (h, w, 4) uint8 or uint16; alpha 0 where there is no picture. outside: the rectangle may reach past the
+        picture's edges, to show what the perspective has pushed out."""
+        geo = self.geometry(edits, variant)
+        full_w, full_h = scaled_dims(geo, z)
+        x, y, w, h = rect if rect else (0, 0, full_w, full_h)
+        if not outside:
+            x, y = max(0, min(full_w - 1, x)), max(0, min(full_h - 1, y))
+            w, h = max(1, min(full_w - x, w)), max(1, min(full_h - y, h))
+        tp = self.tone_params(edits, geo, z, space)
+        pad = 2 * tp.structure_radius + 1 if tp.structure else 0
+        x0, y0, x1, y1 = x - pad, y - pad, x + w + pad, y + h + pad
+        if not outside:
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(full_w, x1), min(full_h, y1)
+        geom = self._warp(edits, geo, z, (x0, y0, x1 - x0, y1 - y0), keep)
+        clarity = None
+        if tp.clarity:
+            coeff = self._clarity_coefficients(edits, geo)
+            lh, lw = coeff.shape[:2]
+            sx, sy = lw / (geo.out_w * z), lh / (geo.out_h * z)
+            clarity = (coeff, sx, x0 * sx, sy, y0 * sy)
+        lin, t = self.backend.linear(geom, tp, clarity)
+        out = self.backend.finish(lin, t, tp, geom, bits, dither, (x0, y0))
+        return out[y - y0:y - y0 + h, x - x0:x - x0 + w]
+
+    def render_full(self, edits, space, bits, dither, progress=None):
+        """The finished picture at full output resolution, computed in horizontal pieces (export)."""
+        geo = self.geometry(edits)
+        out = np.empty((geo.out_h, geo.out_w, 4), np.uint16 if bits == 16 else np.uint8)
+        rows = min(TILE_ROWS, max(128, 8_000_000 // geo.out_w))
+        for y in range(0, geo.out_h, rows):
+            h = min(rows, geo.out_h - y)
+            out[y:y + h] = self.render(edits, "final", 1.0, (0, y, geo.out_w, h), space, bits, dither, keep=False)
+            if progress:
+                progress((y + h) / geo.out_h)
+        return out
+
+    def pick_white(self, edits, variant, z, rect):
+        """(temperature, tint) that make the average of this rectangle neutral, or None outside the picture."""
+        geo = self.geometry(edits, variant)
+        full_w, full_h = scaled_dims(geo, z)
+        x, y, w, h = rect
+        x, y = max(0, min(full_w - 1, x)), max(0, min(full_h - 1, y))
+        w, h = max(1, min(full_w - x, w)), max(1, min(full_h - y, h))
+        mean = self.backend.mean_camera(self._warp(edits, geo, z, (x, y, w, h), keep=False))
+        if mean is None or mean.min() <= 1e-5:
+            return None
+        mul = self.picture.raw.mul * (mean[1] / mean)
+        temp, tint = self.picture.wb.from_mul(mul)
+        return float(temp), float(max(-200.0, min(200.0, tint)))
+
+
+def scaled_dims(geo, z):
+    return max(1, int(round(geo.out_w * z))), max(1, int(round(geo.out_h * z)))
+
+
+def sampling(M, w, h, levels):
+    """(level, supersampling) for a warp with matrix M: how many source pixels one rendered pixel steps over."""
+    def base(u, v):
+        x, y, z = M @ np.array([u, v, 1.0])
+        return np.array([x / z, y / z])
+
+    p = base(w / 2, h / 2)
+    step = max(np.linalg.norm(base(w / 2 + 1, h / 2) - p), np.linalg.norm(base(w / 2, h / 2 + 1) - p))
+    if not math.isfinite(step) or step <= 0:
+        step = 1.0
+    level = min(levels - 1, max(0, int(math.floor(math.log2(step) + 1e-6)))) if step >= 2 else 0
+    rest = step / (1 << level)
+    ss = 1 if rest <= 1.2 else 2 if rest <= 2.4 else 3 if rest <= 3.6 else 4
+    return level, ss

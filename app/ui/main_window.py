@@ -1,4 +1,4 @@
-# 3.2
+# 4.1
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -50,6 +50,10 @@ silently.
 Timer interval: 10 ms, not 33 ms. The camera delivers a frame every 33.3 ms; a 33 ms timer drifts against that and every
 few seconds two frames arrive between two ticks, so one is never shown (fps display went 20 to 30, measured). A tick
 without a new frame costs almost nothing; decoding and painting a frame about 2 ms.
+
+Rev 4.0 (the editor): the window shows either Shoot or the editor
+(app/editor/ui/editor_view.py). While the editor is shown: live view is off, Shoot's shortcuts are off, shots from the
+camera are saved but not opened anywhere, and messages wait. File > Open and Open recent in Shoot's menu bar.
 """
 
 import logging
@@ -58,7 +62,8 @@ import time
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from datetime import datetime
 from pathlib import Path
@@ -66,6 +71,7 @@ from pathlib import Path
 from app import geometry as geo
 from app.analysis import FocusMeter
 from app import cameras
+from app.editor import sidecar, recent
 from app.camera import SHORT_RETRIES, CameraClient, CameraError, CameraTimeout
 from app.camstate import CameraState, StateSync
 from app.capture import SaveError, ShotSaver
@@ -82,6 +88,7 @@ from app.ui.live_view import LiveImageWidget
 from app.ui.meter_bar import FocusMeterBar
 from app.ui.panels import CameraNotFoundPanel
 from app.ui.right_sidebar import RightSidebar
+from app.ui.session_dialog import SessionNotice
 from app.ui.settings_dialog import SettingsDialog
 from app.ui.sidebar import SettingsSidebar
 from app.viewctl import ViewControl
@@ -142,7 +149,7 @@ class MainWindow(QMainWindow):
         self.saver.on_warning = self._on_save_warning
         # the worker writes every file of the camera into the destination folder (temporary names) and keeps the rescue
         # folder for when that fails; the session values are also used after a Reset
-        self.client.session["download_folder"] = str(self.settings.destination)
+        self.client.session["download_folder"] = str(self.settings.shot_folder)
         self.client.session["rescue_folder"] = str(self.saver.rescue_folder)
         self.client.session["live_view"] = bool(self.settings.live_view_on_connect)       # Phase 8
         self.client.session["fps"] = self._fps_limit()
@@ -172,11 +179,16 @@ class MainWindow(QMainWindow):
         self._fps_since = time.monotonic()
         self._last_health = 0.0
         self._last_refresh = 0.0
+        self.editor = None                               # the editor screen, made when first wanted
+        self.editing = False                             # True while it is shown
+        self._live_before_editor = True
+        self._started = False                            # start() has run (not yet when started with a file)
+        self._close_after_export = False
 
         self._build_ui()
         self.cam.add_listener(self._on_cam_changed)
         self._refresh_control()
-        self.right_panel.set_shots_today(self._shots_today())
+        self._show_shot_count()
         self._show_remembered_shot()
         if self.settings.problems:
             self._on_control_message("Settings file: " + "; ".join(self.settings.problems), "warning")
@@ -194,10 +206,14 @@ class MainWindow(QMainWindow):
         self.left_panel = SettingsSidebar()
         self.left_panel.setFixedWidth(SIDEBAR_WIDTH)
         self.left_panel.settings_requested.connect(self._open_settings)
+        self.left_panel.session_change_requested.connect(self.choose_session_folder)
+        self.left_panel.session_default_requested.connect(lambda: self.set_session_folder(""))
+        self.left_panel.set_session(self.settings)
         self.right_panel = RightSidebar()
         self.right_panel.setFixedWidth(SIDEBAR_WIDTH)
         self.right_panel.open_requested.connect(self._open_in_editor)
         self.right_panel.folder_requested.connect(self._show_folder)
+        self.right_panel.edit_requested.connect(self.open_in_editor_view)
         self.meter_panel = FocusMeterBar()
         self.meter_panel.setFixedHeight(METER_HEIGHT)
         self.control_panel = ControlBox()
@@ -237,7 +253,16 @@ class MainWindow(QMainWindow):
 
         holder = QWidget()
         holder.setLayout(root)
-        self.setCentralWidget(holder)
+        self.pages = QStackedWidget()                    # Shoot, and later the editor
+        self.pages.addWidget(holder)
+        self.setCentralWidget(self.pages)
+
+        menu = self.menuBar().addMenu("File")
+        self.open_action = menu.addAction("Open…")
+        self.open_action.setShortcut(QKeySequence("Ctrl+O"))
+        self.open_action.triggered.connect(lambda: self._open_file_dialog())
+        self.recent_menu = menu.addMenu("Open recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
 
         self.conn_label = QLabel("Connecting...")
         self.note_label = QLabel("")
@@ -302,6 +327,7 @@ class MainWindow(QMainWindow):
 
     def start(self):
         """Start the worker, connect, begin the timer. Call after show()."""
+        self._started = True
         self.live_view.set_hint("Connecting...")
         try:
             self.client.start()
@@ -492,15 +518,7 @@ class MainWindow(QMainWindow):
         self.settings.update_from(new)
         problem = save_settings(self.settings)
         log.info("settings: now %s", self.settings)
-        if new.destination != old.destination or new.file_name_pattern != old.file_name_pattern:
-            self.saver.reconfigure()
-            self.right_panel.set_shots_today(self._shots_today())
-        if new.destination != old.destination:
-            self.client.session["download_folder"] = str(self.settings.destination)
-            try:
-                self.client.set_download_folder(self.settings.destination, self.saver.rescue_folder, wait=False)
-            except CameraError as e:
-                log.warning("the new destination could not be sent to the worker: %s", e)
+        self._follow_folder(old)
         if new.live_view_fps != old.live_view_fps:
             self.client.session["fps"] = self._fps_limit()
             if self.state == CONNECTED:
@@ -514,10 +532,64 @@ class MainWindow(QMainWindow):
                                    "what": "AF method", "value": afmethod, "sent": time.monotonic()})
             except CameraError as e:
                 self._on_control_message(f"AF method not sent: {e}", "warning")
+        if self.editor is not None:
+            self.editor.settings_changed()
         if problem:
             self._on_control_message(problem, "warning")
         else:
             self._on_control_message("Settings saved", "info")
+
+    # ---- the folder the photos go to
+
+    def _follow_folder(self, old):
+        """The folder or the name pattern of the settings may have changed: the saver, the worker and the sidebars follow."""
+        new = self.settings
+        moved = (new.shot_folder, new.in_session) != (old.shot_folder, old.in_session)
+        self.left_panel.set_session(new)
+        if moved or new.file_name_pattern != old.file_name_pattern:
+            self.saver.reconfigure()
+            self._show_shot_count()
+        if moved:
+            self.client.session["download_folder"] = str(new.shot_folder)
+            try:
+                self.client.set_download_folder(new.shot_folder, self.saver.rescue_folder, wait=False)
+            except CameraError as e:
+                log.warning("the new photo folder could not be sent to the worker: %s", e)
+
+    def _ask_session_folder(self):
+        return QFileDialog.getExistingDirectory(self, "Session folder", str(self.settings.shot_folder))
+
+    def choose_session_folder(self):
+        if self.control.capturing():
+            self._on_control_message("Wait for the shot to finish, then change the folder", "warning")
+            return
+        folder = self._ask_session_folder()
+        if folder:
+            self.set_session_folder(folder)
+
+    def set_session_folder(self, folder):
+        """folder: the session's folder; "" or the default folder itself: no session, one folder per day again."""
+        if self.control.capturing():
+            self._on_control_message("Wait for the shot to finish, then change the folder", "warning")
+            return
+        old = self.settings.copy()
+        self.settings.set_session("" if folder and Path(folder) == self.settings.destination else folder)
+        problem = save_settings(self.settings)
+        self._follow_folder(old)
+        if problem:
+            self._on_control_message(problem, "warning")
+        else:
+            self._on_control_message(f"Photos now go to {self.settings.shot_folder}", "info")
+
+    def show_session_notice(self):
+        """At the start of the program: which folder this session uses."""
+        self.session_notice = SessionNotice(self.settings, self.choose_session_folder, self)
+        self.session_notice.open()
+
+    def _show_shot_count(self):
+        in_session = self.settings.in_session
+        self.right_panel.set_count_label("Shots in session" if in_session else "Shots today")
+        self.right_panel.set_shots_today(self._shots_today())
 
     def _collect_side(self):
         """Look at the answers of commands sent by the settings dialog (without waiting)."""
@@ -566,7 +638,7 @@ class MainWindow(QMainWindow):
         """At the start: the last shot of an earlier run in the right sidebar."""
         if self._last_shot_path() is None:
             return
-        saved = recall_shot(self._last_shot_path(), self.settings.destination)
+        saved = recall_shot(self._last_shot_path(), self.settings.shot_folder)
         if saved is not None:
             self._show_last_shot(saved)
 
@@ -584,6 +656,126 @@ class MainWindow(QMainWindow):
     def _open_in_editor(self, path):
         if not self.handoff.open_now(Path(path)):
             self._on_control_message("No editor is set (editor in ~/.config/shoot/settings.json)", "warning")
+
+    # ---- the editor (editor spec chapter 3)
+
+    def _recent_path(self):
+        return None if self.settings.path is None else Path(self.settings.path).with_name("recent.json")
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        items = [] if self._recent_path() is None else recent.load(self._recent_path())
+        for p in items:
+            action = self.recent_menu.addAction(f"{recent.shown(p).name}   —   {p.parent}")
+            action.triggered.connect(lambda checked=False, path=p: self.open_in_editor_view(path))
+        if not items:
+            self.recent_menu.addAction("No files yet").setEnabled(False)
+
+    def _ask_file(self):
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Open", str(self.settings.shot_folder), sidecar.file_filter())
+        return name
+
+    def _open_file_dialog(self):
+        name = self._ask_file()
+        if name:
+            self.open_in_editor_view(Path(name))
+
+    def _make_editor(self):
+        if self.editor is not None:
+            return True
+        try:
+            from app.editor.ui.editor_view import EditorView
+            editor = EditorView(self.settings)
+        except Exception as e:                           # a missing package: Shoot keeps working without the editor
+            log.exception("the editor cannot start")
+            self._on_control_message(f"The editor cannot start: {e}", "warning")
+            return False
+        editor.quit_requested.connect(self.leave_editor)
+        editor.settings_requested.connect(self._open_settings)
+        editor.folder_requested.connect(self._show_folder)
+        editor.title_changed.connect(self._editor_title)
+        editor.export_finished.connect(self._on_export_finished)
+        self.pages.addWidget(editor)
+        self.editor = editor
+        return True
+
+    def _editor_title(self, title):
+        if self.editing:
+            self.setWindowTitle(title)
+
+    def open_in_editor_view(self, path):
+        """The photo (RAW, JPEG, PNG, WebP or .sht) in Shoot's own editor, from the Edit button, the menu or a second start."""
+        if self.state == CLOSING or not self._make_editor():
+            return
+        if not self.editing:
+            self._enter_editor()
+        self.editor.open_file(path)
+
+    def _enter_editor(self):
+        self.editing = True
+        self.handoff.paused = True
+        self._live_before_editor = bool(self.client.session.get("live_view", True))
+        self.client.session["live_view"] = False         # also for a camera that connects meanwhile
+        if self.state == CONNECTED and self.client.live_view_on:
+            self._send_live_view(False)
+        for sc in self._shortcuts:
+            sc.setEnabled(False)
+        self.open_action.setEnabled(False)
+        self.menuBar().hide()
+        self.statusBar().hide()
+        self.pages.setCurrentWidget(self.editor)
+        self.setWindowTitle(self.editor.title())
+        log.info("editor shown")
+
+    def leave_editor(self):
+        """File > Quit editor: back to Shoot (asks about unsaved changes)."""
+        if not self.editing or not self.editor.confirm_leave():
+            return
+        self.editor.close_file()
+        self.editing = False
+        self.handoff.paused = False
+        for sc in self._shortcuts:
+            sc.setEnabled(True)
+        self.open_action.setEnabled(True)
+        self.pages.setCurrentIndex(0)
+        self.menuBar().show()
+        self.statusBar().show()
+        self.setWindowTitle("Shoot!")
+        if self._ctl_note:
+            self._ctl_until = time.monotonic() + MESSAGE_SECONDS
+        self.client.session["live_view"] = self._live_before_editor
+        if self.state == CONNECTED and self._live_before_editor:
+            self._send_live_view(True)
+        if not self._started:
+            self.start()
+        self._refresh_control()
+        log.info("editor left")
+
+    def _send_live_view(self, on):
+        try:
+            self.client.live_view(on, wait=False)
+        except CameraError as e:
+            log.warning("live view %s not sent: %s", "on" if on else "off", e)
+
+    def handover(self, path):
+        """A second start of the program: come to the front, open its file."""
+        if self.state == CLOSING:
+            return
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if path:
+            self.open_in_editor_view(Path(path))
+
+    def _on_export_finished(self):
+        if self._close_after_export:
+            self.close()
+        elif not self.editing:                           # the editor was left while it wrote the files
+            text = self.editor.status.message.text()
+            if text:
+                self._on_control_message(text, "info")
 
     def _show_folder(self, folder):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
@@ -652,6 +844,8 @@ class MainWindow(QMainWindow):
             self._show_note()
         elif name == "live_view":
             log.info("live view %s", "on" if data.get("on") else "off")
+            if data.get("on") and self.editing:          # it was being switched on when the editor opened
+                self._send_live_view(False)
             self.view.live_view_changed(bool(data.get("on")))
             self._refresh_control()
 
@@ -707,7 +901,7 @@ class MainWindow(QMainWindow):
                     log.warning("camera layer: %s", problem)
                 self._show_note()
 
-        if self._ctl_note and now > self._ctl_until:
+        if self._ctl_note and now > self._ctl_until and not self.editing:
             self._ctl_note = ""
             self._show_note()
         if now - self._last_refresh >= CONTROL_REFRESH:
@@ -736,6 +930,19 @@ class MainWindow(QMainWindow):
         if self.state == CLOSING:
             event.accept()
             return
+        if self.editing and not self.editor.confirm_leave():
+            event.ignore()
+            return
+        if self.editor is not None and self.editor.busy_exporting():
+            self._close_after_export = True
+            self.editor.message("Closing when the export is finished…")
+            self._on_control_message("Closing when the export is finished…", "info")
+            event.ignore()
+            return
+        if self.editing:
+            self.editor.close_file()                     # nothing is asked a second time
+        if self.editor is not None:
+            self.editor.shutdown()
         log.info("closing")
         t0 = time.monotonic()
         self._set_state(CLOSING)

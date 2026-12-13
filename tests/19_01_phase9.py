@@ -1,4 +1,4 @@
-# 1.5
+# 1.6
 """Shoot Phase 9 without a camera: plain-words errors, leftovers 8 / 11 / 13, the icon and the sidebar logo, the launcher and
 the menu entry.
 
@@ -200,7 +200,7 @@ def check_icon():
     check("icon_file picks the next size up", assets.icon_file(100).name == "shoot-128.png" and assets.icon_file(9999).name == "shoot-512.png")
     sb = SettingsSidebar()
     sb.setFixedWidth(340)
-    sb.resize(340, 900)
+    sb.resize(340, 1300)
     sb.show()
     logo = sb.findChild(QLabel, "logo")
     head = [w for w in sb.findChildren(QLabel, "sectionTitle")][0]
@@ -259,7 +259,8 @@ def check_launcher():
     dummy = subprocess.Popen(["python3", "-c", "import time; time.sleep(20)", "-m", "app.main"])
     try:
         time.sleep(0.3)
-        r = run_script(ROOT / "run.sh", ROOT, env)
+        # an instance name nobody listens on: a copy the user has open must not be reached by this test
+        r = run_script(ROOT / "run.sh", ROOT, dict(env, SHOOT_INSTANCE="shoot-test-nobody"))
         check("already running: no second copy is started, a sentence says why", r.returncode == 1 and "already running" in r.stderr,
               f"{r.returncode} {r.stderr!r}")
     finally:

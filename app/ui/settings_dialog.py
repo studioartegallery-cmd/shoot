@@ -1,12 +1,14 @@
-# 1.2
+# 2.0
 """The settings dialog (spec chapter 10, Phase 8). Modal, opened by the gear button or Ctrl + ,.
 
 Sections
-  Files        destination folder (folder picker), file name pattern (with a live example and the tokens, app/naming.py),
+  Files        Default Folder (folder picker), file name pattern (with a live example and the tokens, app/naming.py),
                "also save the JPEG that the camera makes next to the RAW" (leftover 7)
   Editor       a preset (the installed ones of settings.EDITOR_PRESETS), "None" or a custom command; open after every shot
   Live view    start on connect (used at the next start), frame rate 30 or 15
   Camera       capture target (fixed: Internal RAM), AF method (leftover 21), camera clock (leftover 20)
+Rev 2.0: a second column with "Units" and the settings of Shoot's own editor (app/editor/ui/settings_sections.py,
+editor spec chapter 9); they are left out if the editor's packages are missing.
 
 OK is only possible while every field is usable (the reason is shown in the warning colour). The dialog knows nothing about the
 camera: it is given a `camera` object with
@@ -18,6 +20,7 @@ The clock button acts at once (it is an action, not a setting); everything else 
 new Settings object, result_afmethod() the chosen AF method or None when it was not changed.
 """
 
+import logging
 import shlex
 import shutil
 from datetime import datetime
@@ -32,7 +35,7 @@ from app.ui import theme
 
 NO_EDITOR = "none"
 CUSTOM = "custom"
-MIN_WIDTH = 820
+MIN_WIDTH = 1500
 
 
 class SettingsDialog(QDialog):
@@ -45,9 +48,15 @@ class SettingsDialog(QDialog):
         self._camera = camera
         self._af_start = None
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(6)
+        columns = QHBoxLayout()
+        columns.setSpacing(28)
+        outer.addLayout(columns)
+        root = QVBoxLayout()                    # the left column: Shoot
         root.setSpacing(6)
+        columns.addLayout(root, 3)
 
         # ---- files
         root.addWidget(self._title("Files"))
@@ -59,14 +68,14 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self.dest_edit, 1)
         row.addWidget(browse)
-        form.addRow("Destination folder", row)
+        form.addRow("Default Folder", row)
         self.pattern_edit = QLineEdit(settings.file_name_pattern)
         form.addRow("File name pattern", self.pattern_edit)
         self.example_label = QLabel("")
         self.example_label.setObjectName("rowName")
         form.addRow("", self.example_label)
         for line in (f"Tokens: {naming.TOKEN_LIST}", "{counter} is needed once. The extension is added by the program.",
-                     "Photos go into one folder per day (YYYY-MM-DD)."):
+                     "Without a session folder, photos go into one folder per day (YYYY-MM-DD) in it."):
             help_label = QLabel(line)
             help_label.setObjectName("rowName")
             form.addRow("", help_label)
@@ -139,15 +148,25 @@ class SettingsDialog(QDialog):
         form.addRow("Camera clock", self.clock_label)
         form.addRow("", self.clock_button)
         root.addLayout(form)
+        root.addStretch(1)
+
+        # ---- the editor's own settings, in a second column
+        self.editor_sections = None
+        try:
+            from app.editor.ui.settings_sections import EditorSections
+            self.editor_sections = EditorSections(settings)
+            columns.addWidget(self.editor_sections, 2)
+        except Exception:
+            logging.getLogger("shoot.ui").exception("the editor's settings cannot be shown")
 
         # ---- message and buttons
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        root.addWidget(self.message)
+        outer.addWidget(self.message)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        root.addWidget(self.buttons)
+        outer.addWidget(self.buttons)
 
         self.dest_edit.textChanged.connect(self._check)
         self.pattern_edit.textChanged.connect(self._check)
@@ -188,7 +207,7 @@ class SettingsDialog(QDialog):
 
     def _browse(self):
         start = self.dest_edit.text().strip() or str(self._settings.destination)
-        folder = QFileDialog.getExistingDirectory(self, "Destination folder", start)
+        folder = QFileDialog.getExistingDirectory(self, "Default Folder", start)
         if folder:
             self.dest_edit.setText(folder)
 
@@ -216,7 +235,7 @@ class SettingsDialog(QDialog):
             self.example_label.setText("")
             problems.append(f"File name pattern: {why}.")
         if not self.dest_edit.text().strip():
-            problems.append("The destination folder is empty.")
+            problems.append("The Default Folder is empty.")
         custom = self.editor_combo.currentData() == CUSTOM
         self.custom_edit.setEnabled(custom)
         self.open_box.setEnabled(self.editor_combo.currentData() != NO_EDITOR)
@@ -241,6 +260,9 @@ class SettingsDialog(QDialog):
 
     def result_settings(self):
         s = Settings(path=self._settings.path)
+        s.update_from(self._settings)           # what the dialog does not show stays as it is
+        if self.editor_sections is not None:
+            self.editor_sections.apply(s)
         s.destination = type(self._settings.destination)(self.dest_edit.text().strip()).expanduser()
         s.editor = self.editor_command() or NO_EDITOR
         s.open_after_shot = self.open_box.isChecked()

@@ -1,9 +1,13 @@
-# 2.1
+# 3.0
 """Shoot settings (spec 5.7, chapter 10; Phase 5 reading, Phase 8 dialog and saving). No Qt.
 
 The file is ~/.config/shoot/settings.json (JSON, one object):
 
-    destination          folder for the photos, default ~/Pictures/Canon RAW  (a leading ~ is expanded)
+    destination          the "Default Folder" for the photos, default ~/Pictures/Canon RAW  (a leading ~ is expanded);
+                         without a session folder they go into one folder per day inside it
+    session_folder       the folder chosen for the session in the left sidebar, "" for none: photos, .sht files and
+                         exports all go straight into it. Remembered until another is chosen; while it is not there
+                         (a drive not plugged in at the start) the default folder is used and the choice is kept
     editor               the editor command, default /usr/bin/darktable, or "none"
     open_after_shot      true or false, default true
     file_name_pattern    default "{date}_{time}_{counter}" (app/naming.py)                         (Phase 8)
@@ -19,6 +23,9 @@ load() never raises and never stops the app:
   - one value of the wrong kind: that value falls back to its default, with a line in the log. A value of Phase 8 that is
     missing (a file written by Phase 5) silently takes its default.
 Unknown keys are ignored when reading and kept when saving.
+
+Rev 3.0: the settings of the editor (editor spec chapter 9), all in the same file; see EDITOR_DEFAULTS. A missing value
+takes its default silently, a wrong one with a line in the log. "tuning" holds overrides of app/editor/tuning.py.
 """
 
 import json
@@ -37,6 +44,7 @@ FPS_CHOICES = (30, 15)
 
 DEFAULTS = {
     "destination": "~/Pictures/Canon RAW",
+    "session_folder": "",
     "editor": "/usr/bin/darktable",
     "open_after_shot": True,
     "file_name_pattern": naming.DEFAULT_PATTERN,
@@ -44,6 +52,55 @@ DEFAULTS = {
     "live_view_on_connect": True,
     "live_view_fps": 30,
 }
+
+# the editor of Shoot (rev 3.0): name -> default
+EDITOR_DEFAULTS = {
+    "length_unit": "mm",                 # mm, cm, in, px
+    "resolution_unit": "ppi",            # ppi, ppcm
+    "default_ppi": 300.0,                # always stored as pixels per inch
+    "lens_correction_on": True,
+    "frame_on": True,
+    "frame_width_mm": 20.0,
+    "frame_color": "#ffffff",
+    "export_format": "jpeg",             # jpeg, png8, png16
+    "jpeg_quality": 95,
+    "export_space": "srgb",              # srgb, adobe
+    "export_folder": "",                 # empty: an "export" folder next to the RAW
+    "instagram_on": False,
+    "instagram_9x16": True,
+    "instagram_1x1": True,
+    "instagram_size_9x16": [1080, 1920],
+    "instagram_size_1x1": [1080, 1080],
+    "instagram_background": "#303030",
+}
+_CHOICES = {"length_unit": ("mm", "cm", "in", "px"), "resolution_unit": ("ppi", "ppcm"),
+            "export_format": ("jpeg", "png8", "png16"), "export_space": ("srgb", "adobe")}
+_RANGES = {"default_ppi": (1.0, 20000.0), "frame_width_mm": (0.0, 1000.0), "jpeg_quality": (1, 100)}
+
+
+def editor_value(key, value):
+    """The value in the right form, or None when it cannot be used."""
+    default = EDITOR_DEFAULTS[key]
+    if key in _CHOICES:
+        return value if value in _CHOICES[key] else None
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else None
+    if key in _RANGES:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        lo, hi = _RANGES[key]
+        return type(default)(value) if lo <= value <= hi else None
+    if isinstance(default, list):
+        ok = (isinstance(value, list) and len(value) == 2
+              and all(isinstance(v, int) and not isinstance(v, bool) and 16 <= v <= 16000 for v in value))
+        return list(value) if ok else None
+    if not isinstance(value, str):
+        return None
+    if key.endswith(("color", "background")):
+        ok = len(value) == 7 and value[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in value[1:])
+        return value.lower() if ok else None
+    return value
+
 
 # editors offered in the dialog (label, command); only those that are installed are shown
 EDITOR_PRESETS = [("darktable", "/usr/bin/darktable"), ("RawTherapee", "rawtherapee"), ("digiKam", "digikam"),
@@ -65,17 +122,35 @@ class Settings:
     """The settings as the rest of the app uses them. Build with load(), or directly in tests."""
 
     def __init__(self, destination=None, editor=None, open_after_shot=None, path=None, file_name_pattern=None,
-                 save_jpeg=None, live_view_on_connect=None, live_view_fps=None):
+                 save_jpeg=None, live_view_on_connect=None, live_view_fps=None, session_folder=""):
         d = DEFAULTS
         self.destination = Path(str(destination if destination is not None else d["destination"])).expanduser()
+        self.set_session(session_folder)
         self.editor = str(editor if editor is not None else d["editor"]).strip()
         self.open_after_shot = d["open_after_shot"] if open_after_shot is None else bool(open_after_shot)
         self.file_name_pattern = d["file_name_pattern"] if file_name_pattern is None else str(file_name_pattern)
         self.save_jpeg = d["save_jpeg"] if save_jpeg is None else bool(save_jpeg)
         self.live_view_on_connect = d["live_view_on_connect"] if live_view_on_connect is None else bool(live_view_on_connect)
         self.live_view_fps = d["live_view_fps"] if live_view_fps is None else int(live_view_fps)
+        for key, default in EDITOR_DEFAULTS.items():
+            setattr(self, key, list(default) if isinstance(default, list) else default)
+        self.tuning = {}
         self.path = path
         self.problems = []              # texts of every value that fell back to its default
+
+    def set_session(self, folder):
+        """Choose the session folder ("" for none). One that is not there is kept but not used."""
+        self.session_folder = str(Path(str(folder)).expanduser()) if str(folder or "").strip() else ""
+        self.session_missing = bool(self.session_folder) and not Path(self.session_folder).is_dir()
+
+    @property
+    def in_session(self):
+        return bool(self.session_folder) and not self.session_missing
+
+    @property
+    def shot_folder(self):
+        """Where new photos go: the session folder, otherwise the default folder."""
+        return Path(self.session_folder) if self.in_session else self.destination
 
     @property
     def editor_argv(self):
@@ -95,19 +170,28 @@ class Settings:
         return bool(self.open_after_shot and self.editor_argv)
 
     def to_dict(self):
-        return {"destination": str(self.destination), "editor": self.editor, "open_after_shot": self.open_after_shot,
+        data = {"destination": str(self.destination), "session_folder": self.session_folder, "editor": self.editor, "open_after_shot": self.open_after_shot,
                 "file_name_pattern": self.file_name_pattern, "save_jpeg": self.save_jpeg,
                 "live_view_on_connect": self.live_view_on_connect, "live_view_fps": self.live_view_fps}
+        for key in EDITOR_DEFAULTS:
+            value = getattr(self, key)
+            data[key] = list(value) if isinstance(value, list) else value
+        return data
 
     def update_from(self, other):
         """Take over every value of another Settings, in place (the saver and the editor hand-off hold this object)."""
         self.destination = other.destination
+        self.session_folder, self.session_missing = other.session_folder, other.session_missing
         self.editor = other.editor
         self.open_after_shot = other.open_after_shot
         self.file_name_pattern = other.file_name_pattern
         self.save_jpeg = other.save_jpeg
         self.live_view_on_connect = other.live_view_on_connect
         self.live_view_fps = other.live_view_fps
+        for key in EDITOR_DEFAULTS:
+            value = getattr(other, key)
+            setattr(self, key, list(value) if isinstance(value, list) else value)
+        self.tuning = dict(other.tuning)
 
     def copy(self):
         s = Settings(path=self.path)
@@ -119,7 +203,7 @@ class Settings:
 
 
 def write_defaults(path):
-    """Write the default settings file. Returns True if it worked."""
+    """Write the default settings file. Returns True if it worked. (The editor's values are added by the first save.)"""
     try:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +274,12 @@ def load(path=SETTINGS_PATH):
         problem("destination", "is missing or not a folder name" if "destination" not in data else "is not a folder name")
         s.destination = Path(DEFAULTS["destination"]).expanduser()
 
+    value = data.get("session_folder", "")
+    if isinstance(value, str):
+        s.set_session(value)
+    else:
+        problem("session_folder", "is not a folder name")
+
     value = data.get("editor")
     if isinstance(value, str) and value.strip():
         s.editor = value.strip()
@@ -223,4 +313,15 @@ def load(path=SETTINGS_PATH):
             s.live_view_fps = int(data["live_view_fps"])
         else:
             problem("live_view_fps", "is not 30 or 15")
+    for key in EDITOR_DEFAULTS:
+        if key in data:
+            value = editor_value(key, data[key])
+            if value is None:
+                text = f"setting {key!r} cannot be used, using the default {EDITOR_DEFAULTS[key]!r}"
+                log.warning("settings: %s", text)
+                s.problems.append(text)
+            else:
+                setattr(s, key, value)
+    if isinstance(data.get("tuning"), dict):
+        s.tuning = dict(data["tuning"])
     return s

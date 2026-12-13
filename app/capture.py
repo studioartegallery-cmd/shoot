@@ -10,7 +10,8 @@ Two ways in
                  saved = saver.finish(shot, capture_reply)  final names, hand-off, returns Saved
   Camera button: saved = saver.camera_files(event_data)     the same for the new_file event of the worker
 
-Names (spec 8.3): <date>_<time>_<counter><EXT>, for example 20261208_103512_0001.CR3, in <destination>/<YYYY-MM-DD>/.
+Names (spec 8.3): <date>_<time>_<counter><EXT>, for example 20261208_103512_0001.CR3, in <destination>/<YYYY-MM-DD>/, or
+directly in the session folder when one is chosen.
 Rev 1.1 (Phase 8): the part before the extension follows the file name pattern of the settings (app/naming.py; the default
 is the one above); reconfigure() takes a changed destination or pattern; with "save_jpeg" off the JPEG that the camera makes
 next to a RAW (also a late one) is thrown away, a JPEG-only shot is always kept; last_had_jpeg / on_jpeg tell the window
@@ -122,10 +123,11 @@ def _move_no_overwrite(src, dst):
 # ---------------------------------------------------------------- names
 
 class ShotNamer:
-    """Day folders and counters inside one destination folder."""
+    """Day folders and counters inside one destination folder. daily=False (a session folder): no day folders."""
 
-    def __init__(self, destination, pattern=naming.DEFAULT_PATTERN):
+    def __init__(self, destination, pattern=naming.DEFAULT_PATTERN, daily=True):
         self.destination = Path(destination)
+        self.daily = daily
         ok, why = naming.validate(pattern)
         if not ok:
             log.warning("capture: file name pattern %r cannot be used (%s), using the default", pattern, why)
@@ -135,7 +137,7 @@ class ShotNamer:
         self._used = {}                 # folder -> highest counter handed out in this run
 
     def day_folder(self, when):
-        return self.destination / f"{when:%Y-%m-%d}"
+        return self.destination / f"{when:%Y-%m-%d}" if self.daily else self.destination
 
     def highest_in(self, folder):
         """The highest counter in the names of a folder (0 if there is none or the folder does not exist)."""
@@ -210,7 +212,7 @@ class ShotSaver:
         self.handoff = handoff              # handoff.HandOff or None
         self.clock = clock                  # fn() -> datetime (a fake clock in the tests)
         self.mono = mono
-        self.namer = ShotNamer(settings.destination, settings.file_name_pattern)
+        self.namer = ShotNamer(settings.shot_folder, settings.file_name_pattern, not settings.in_session)
         self.rescue_namer = ShotNamer(rescue_folder, settings.file_name_pattern)
         self.rescue_folder = Path(rescue_folder)
         self.on_jpeg = None                 # fn(bool)     the last shot did / did not come with a JPEG
@@ -223,8 +225,8 @@ class ShotSaver:
         self.clean_stale()
 
     def reconfigure(self):
-        """The destination or the file name pattern of the settings changed: new namers (counters are looked up again)."""
-        self.namer = ShotNamer(self.settings.destination, self.settings.file_name_pattern)
+        """The folder or the file name pattern of the settings changed: new namers (counters are looked up again)."""
+        self.namer = ShotNamer(self.settings.shot_folder, self.settings.file_name_pattern, not self.settings.in_session)
         self.rescue_namer = ShotNamer(self.rescue_folder, self.settings.file_name_pattern)
         log.info("capture: destination %s, pattern %s", self.namer.destination, self.namer.pattern)
         self.clean_stale()
@@ -241,7 +243,7 @@ class ShotSaver:
         """Start a shot: the time and the temporary path for client.capture()."""
         self._seq += 1
         when = self.clock()
-        dest = self.settings.destination
+        dest = self.settings.shot_folder
         try:
             dest.mkdir(parents=True, exist_ok=True)
         except OSError as e:
@@ -313,7 +315,7 @@ class ShotSaver:
         if rescued:
             final = paths                       # the worker could not write to the destination: already in rescue
             saved = Saved(final, self._pick_raw(final, exts), None, when, True, source)
-            self._warn(f"The destination folder did not work: photo saved in {Path(final[0]).parent}")
+            self._warn(f"The photo folder did not work: photo saved in {Path(final[0]).parent}")
             return self._done(saved, exts)
         counter_hint = None
         if late:
@@ -332,7 +334,7 @@ class ShotSaver:
                 raise SaveError(text) from e2
         saved = Saved(final, self._pick_raw(final, exts), counter, when, rescued, source)
         if rescued:
-            self._warn(f"The destination folder did not work: photo saved in {Path(final[0]).parent}")
+            self._warn(f"The photo folder did not work: photo saved in {Path(final[0]).parent}")
         return self._done(saved, exts)
 
     @staticmethod
@@ -387,7 +389,7 @@ class ShotSaver:
         """Remove temporary files of a killed worker (older than STALE_SECONDS) from the destination folder."""
         now = time.time()
         try:
-            for entry in os.scandir(self.settings.destination):
+            for entry in os.scandir(self.settings.shot_folder):
                 if entry.name.startswith(PART_PREFIX) and entry.name.endswith(PART_SUFFIX) and entry.is_file():
                     if now - entry.stat().st_mtime > STALE_SECONDS:
                         os.unlink(entry.path)

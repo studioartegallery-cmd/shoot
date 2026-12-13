@@ -1,4 +1,4 @@
-# 1.3
+# 1.4
 """Opening a saved RAW in the editor (spec 5.6, chapter 9; Phase 5). No Qt.
 
 The editor is always started detached (own session, output into a temporary file, never a pipe that could fill up):
@@ -51,6 +51,7 @@ class HandOff:
         self._is_running, self._raise_window = is_running, raise_window
         self.on_result = None           # fn(ok, text, path) once per file; text is a short sentence
         self.results = []               # (ok, text, path) of every finished hand-off (for the tests and the log)
+        self.paused = False             # True while Shoot's own editor is on the screen: shots are only saved
         self._queue = []                # (path, bring the editor to the front)
         self._current = None            # {"proc", "out", "path", "started", "argv", "front", "dbus"}
         self._running = []              # editors judged "started": polled until they exit so they do not stay zombies
@@ -62,6 +63,9 @@ class HandOff:
 
     def submit(self, path):
         """Queue a saved RAW. Returns False when no editor is wanted."""
+        if self.paused:
+            log.info("handoff: %s is only saved (the editor of Shoot is open)", Path(path).name)
+            return False
         if not self.settings.hands_off:
             log.info("handoff: %s is only saved (no editor, or open after every shot is off)", Path(path).name)
             return False

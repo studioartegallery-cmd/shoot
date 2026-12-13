@@ -1,0 +1,1071 @@
+# 1.2
+"""The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
+middle, tools and histogram on the right, and its own status bar.
+
+The view holds the state of one photo (history, working edits, save state) and asks the background threads of
+app/editor/ui/workers.py for every picture. The window around it only switches between Shoot and this view."""
+
+import copy
+import json
+import logging
+import math
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QImage, QKeySequence
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenuBar, QScrollArea, QStackedWidget, QVBoxLayout,
+                               QWidget)
+
+from app.editor import export, geometry, history, params, recent, sidecar, units
+from app.editor.ui import dialogs
+from app.editor.ui.canvas import Canvas, Layer, qimage_of
+from app.editor.ui.crop import CropMode, PickerMode
+from app.editor.ui.guides import PerspectiveMode
+from app.editor.ui.metadata import MetadataPanel
+from app.editor.ui.navigator import Navigator
+from app.editor.ui.panels import ExportPanel, HistogramBox, HistoryPanel, StatusBar, set_on
+from app.editor.ui.tools import ToolsPanel
+from app.editor.ui.widgets import button
+from app.editor.ui.workers import ExportThread, RenderThread
+from app.settings import SETTINGS_PATH
+from app.settings import save as save_settings
+from app.ui import theme
+
+log = logging.getLogger("shoot.editor")
+
+LEFT_WIDTH, RIGHT_WIDTH = 300, 360
+LOUPE_SIZE = 220                # logical pixels
+LOUPE_MAGNIFY = 4.0             # times the present view (spec 6.3.5)
+FRAME_SIZE = 320                # logical pixels: the frame that stays open on a clicked corner
+FRAME_PIXEL = 3                 # there one pixel of the photo is at least this many screen pixels
+MESSAGE_MS = 10000
+NO_MARGIN_CHANGE = None
+
+
+# only for the editor screen: grey sliders and scroll bars (nothing coloured near the image)
+STYLE = f"""
+QCheckBox {{ background: transparent; }}
+QSlider {{ background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; background: {theme.METER_TRACK}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 10px; margin: -6px 0; background: {theme.TEXT}; border: 1px solid
+    {theme.OVERLAY_DARK}; border-radius: 3px; }}
+QSlider::handle:horizontal:disabled {{ background: {theme.BUTTON_HOVER}; }}
+QScrollBar:vertical {{ background: {theme.PANEL}; width: 10px; margin: 0; border: none; }}
+QScrollBar::handle:vertical {{ background: {theme.BUTTON_HOVER}; min-height: 30px; border-radius: 4px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; border: none; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
+"""
+
+
+def label_for(tool, edits):
+    """The name of a history step: the tool and its value (spec 4.3)."""
+    if tool == "exposure":
+        return f"Exposure {edits['exposure']:+.2f} EV"
+    if tool in params.CHANNELS:
+        return f"{tool.capitalize()} {edits[tool]:+.2f} EV"
+    if tool == "black":
+        return f"Blacks {edits[tool]:+d}"
+    if tool in ("contrast", "clarity", "structure"):
+        return f"{tool.capitalize()} {edits[tool]:+d}"
+    if tool == "wb":
+        wb = edits["wb"]
+        if wb["mode"] != "custom":
+            return "White balance as shot"
+        return f"White balance {wb['temp']:.0f} K, tint {wb['tint']:+.0f}"
+    if tool == "scale":
+        return "Scale"
+    if tool == "frame":
+        return f"Frame {units.fmt_number(edits['frame']['width_mm'], 1)} mm" if edits["frame"]["on"] else "Frame off"
+    return {"lens": "Lens correction", "lens-amount": "Lens correction", "perspective": "Perspective",
+            "crop": "Crop"}.get(tool, tool.capitalize())
+
+
+class EditorView(QWidget):
+    quit_requested = Signal()
+    settings_requested = Signal()
+    folder_requested = Signal(object)
+    title_changed = Signal(str)
+    export_finished = Signal()
+
+    def __init__(self, settings, backend=None, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.worker = RenderThread(self, backend)
+        self.worker.opened.connect(self._opened)
+        self.worker.open_failed.connect(self._open_failed)
+        self.worker.rendered.connect(self._rendered)
+        self.worker.histogram_ready.connect(self._histogram_ready)
+        self.worker.picked.connect(self._picked)
+        self.worker.failed.connect(self.message)
+        self.worker.start()
+        self.exporter = None
+        self._serial = 0
+        self._file = 0                      # counts opened files; late results of an earlier one are dropped
+        self._reset_state()
+        self._build()
+        self._message_timer = QTimer(self)
+        self._message_timer.setSingleShot(True)
+        self._message_timer.timeout.connect(lambda: self.status.message.setText(""))
+        self._sync()
+
+    def _reset_state(self):
+        self.picture = None
+        self.path = self.sht_path = None
+        self.history = None
+        self.work = None
+        self.mode = None
+        self.opening = False
+        self._sidecar = None                # the dictionary read from the .sht
+        self._keep_damaged = False
+        self._saved_edits = None
+        self._sha = None
+        self._created = None
+        self.last_export = None
+        self._asked = {}                    # slot -> what was asked for last
+        self._shown = {}                    # slot -> serial of the layer on the screen
+        self._exported = []
+        self._loupe_at = None
+        self.frame_pixels = 1
+
+    # ================================================================ building
+
+    def _build(self):
+        self.setStyleSheet(STYLE)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        v.addWidget(self._menu())
+        h = QHBoxLayout()
+        h.setContentsMargins(4, 0, 4, 0)
+        h.setSpacing(4)
+        v.addLayout(h, 1)
+
+        self.canvas = Canvas()
+        self.canvas.view_changed.connect(self._view_changed)
+        self.canvas.zoom_changed.connect(self._update_status)
+
+        left = QFrame()
+        left.setObjectName("panel")
+        left.setFixedWidth(LEFT_WIDTH)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(1, 1, 1, 1)
+        lv.setSpacing(0)
+        nav_title = QLabel("Navigator")
+        nav_title.setObjectName("sectionTitle")
+        lv.addWidget(nav_title)
+        self.navigator = Navigator(self.canvas)
+        lv.addWidget(self.navigator)
+        self.history_panel = HistoryPanel()
+        self.history_panel.step_chosen.connect(self.go_to_step)
+        lv.addWidget(self.history_panel, 1)
+        self.metadata = MetadataPanel()
+        lv.addWidget(self.metadata, 2)
+        self.export_panel = ExportPanel()
+        self.export_panel.export_requested.connect(self.export_now)
+        self.export_panel.show_requested.connect(self._show_export_folder)
+        lv.addWidget(self.export_panel)
+        h.addWidget(left)
+
+        self.centre = QStackedWidget()
+        self.centre.addWidget(self.canvas)
+        self.centre.addWidget(self._error_page())
+        h.addWidget(self.centre, 1)
+
+        right = QFrame()
+        right.setObjectName("panel")
+        right.setFixedWidth(RIGHT_WIDTH)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(1, 1, 1, 6)
+        rv.setSpacing(2)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setStyleSheet(f"QScrollArea, QScrollArea > QWidget > QWidget {{ background: {theme.PANEL}; }}")
+        self.tools = ToolsPanel(self)
+        self.scroll.setWidget(self.tools)
+        rv.addWidget(self.scroll, 1)
+        self.histogram = HistogramBox()
+        self.histogram.graph.value_of = lambda key: self.work[key]
+        self.histogram.graph.changed.connect(self.tools._tone)
+        self.histogram.graph.committed.connect(lambda key: self.commit(key, None))
+        rv.addWidget(self.histogram)
+        self.reset_button = button("Reset all", "All edits back to those of a new photo")
+        self.reset_button.clicked.connect(self.reset_all)
+        line = QHBoxLayout()
+        line.setContentsMargins(8, 4, 8, 0)
+        line.addWidget(self.reset_button)
+        rv.addLayout(line)
+        h.addWidget(right)
+        self.left_panel, self.right_panel = left, right
+
+        self.status = StatusBar()
+        self.status.fit_button.clicked.connect(self.canvas.fit)
+        self.status.before_button.clicked.connect(lambda: self.set_before(not self.canvas.split))
+        v.addWidget(self.status)
+
+    def _error_page(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addStretch(1)
+        self.error_label = QLabel("")
+        self.error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.error_label.setWordWrap(True)
+        v.addWidget(self.error_label)
+        back = button("Back to Shoot")
+        back.clicked.connect(self.quit_requested.emit)
+        line = QHBoxLayout()
+        line.addStretch(1)
+        line.addWidget(back)
+        line.addStretch(1)
+        v.addLayout(line)
+        v.addStretch(1)
+        self.back_button = back
+        return page
+
+    def _menu(self):
+        bar = QMenuBar()
+        bar.setNativeMenuBar(False)
+        self.menubar = bar
+
+        def act(menu, text, slot, keys=None, checkable=False):
+            a = QAction(text, self)
+            if keys:
+                a.setShortcut(QKeySequence(keys))
+            a.setCheckable(checkable)
+            a.triggered.connect(slot)
+            menu.addAction(a)
+            return a
+
+        m = bar.addMenu("File")
+        self.act_open = act(m, "Open…", lambda: self.open_dialog(), "Ctrl+O")
+        self.recent_menu = m.addMenu("Open recent")
+        self.recent_menu.aboutToShow.connect(self.fill_recent)
+        self.act_save = act(m, "Save", lambda: self.save(), "Ctrl+S")
+        self.act_save_as = act(m, "Save As…", lambda: self.save_as(), "Ctrl+Shift+S")
+        self.act_export = act(m, "Export", lambda: self.export_now(), "Ctrl+E")
+        m.addSeparator()
+        act(m, "Settings…", lambda: self.settings_requested.emit())
+        m.addSeparator()
+        self.act_quit = act(m, "Quit editor", lambda: self.quit_requested.emit(), "Ctrl+Q")
+        m = bar.addMenu("Edit")
+        self.act_undo = act(m, "Undo", lambda: self.undo(), "Ctrl+Z")
+        self.act_redo = act(m, "Redo", lambda: self.redo(), "Ctrl+Shift+Z")
+        m.addSeparator()
+        self.act_reset = act(m, "Reset all edits", lambda: self.reset_all())
+        m = bar.addMenu("View")
+        self.act_fit = act(m, "Fit", lambda: self.canvas.fit())
+        self.act_before = act(m, "Before / after", lambda on: self.set_before(on), "B", checkable=True)
+        return bar
+
+    def fill_recent(self):
+        self.recent_menu.clear()
+        items = recent.load(self.recent_path())
+        for p in items:
+            a = self.recent_menu.addAction(f"{recent.shown(p).name}   —   {p.parent}")
+            a.triggered.connect(lambda checked=False, path=p: self.open_file(path))
+        if not items:
+            self.recent_menu.addAction("No files yet").setEnabled(False)
+
+    def recent_path(self):
+        return Path(self.settings.path or SETTINGS_PATH).parent / "recent.json"
+
+    # ================================================================ opening
+
+    def open_dialog(self):
+        folder = self.path.parent if self.path else self.settings.shot_folder
+        name = dialogs.open_file(self, folder)
+        if name:
+            self.open_file(Path(name))
+
+    def ask_unsaved(self):
+        return dialogs.unsaved(self, self.shown_name())
+
+    def confirm_leave(self):
+        """Before the photo goes away: True when there is nothing to lose (or the user saved or discarded)."""
+        if self.mode is not None:
+            self.finish_mode(False)
+        if not self.is_dirty():
+            return True
+        answer = self.ask_unsaved()
+        if answer == "save":
+            return self.save()
+        return answer == "discard"
+
+    def open_file(self, path):
+        """Open a photo (RAW, JPEG, PNG, WebP) or a .sht file, asking about unsaved changes first. False when the user cancelled."""
+        path = Path(path).absolute()
+        if not self.confirm_leave():
+            return False
+        self.close_file()
+        self.centre.setCurrentIndex(0)
+        sht, data, raw = None, None, path
+        note = ""
+        if sidecar.is_sidecar(path):
+            sht = path
+            try:
+                data = sidecar.read(path)
+            except sidecar.SidecarError as e:
+                self._keep_damaged = True
+                note = f"{e} The photo is opened without edits."
+            raw = sidecar.find_raw(path, data)
+            if raw is None and path.exists():
+                chosen = dialogs.find_raw(self, path)
+                if chosen is None:
+                    self._open_failed(self._file, f"The photo of {path.name} was not found.")
+                    return True
+                raw = Path(chosen)
+                self._relocated = True
+            if raw is None:
+                self._open_failed(self._file, f"The file {path} does not exist.")
+                return True
+        else:
+            sht = sidecar.path_for(path)
+            if sht.exists():
+                try:
+                    data = sidecar.read(sht)
+                except sidecar.SidecarError as e:
+                    self._keep_damaged = True
+                    note = f"{e} The photo is opened without edits."
+        if not Path(raw).is_file():
+            self._open_failed(self._file, f"The file {raw} does not exist.")
+            return True
+        if note:
+            dialogs.warn(self, "Edit file", note)
+        self.path, self.sht_path, self._sidecar = Path(raw), sht, data
+        self.opening = True
+        self.metadata.show_file(self.path)
+        self.canvas.message = f"Opening {self.path.name}…"
+        self.canvas.update()
+        self._file += 1
+        self.worker.open(self._file, self.path, self.settings.tuning, self.settings.default_ppi)
+        self._sync()
+        return True
+
+    def close_file(self):
+        """Forget the photo (the caller has asked about unsaved changes)."""
+        self._file += 1
+        self.worker.close_picture()
+        self._reset_state()
+        self._relocated = False
+        self.canvas.mode = None
+        self.canvas.margin = 18
+        self.canvas.split = False
+        self.canvas.message = ""
+        self.canvas.clear()
+        self.navigator.set_image(None)
+        self.metadata.clear()
+        self.histogram.set_data(None)
+        self.export_panel.set_done(False)
+        if self.exporter is not None:
+            self.export_panel.set_busy(True)
+        self.status.message.setText("")
+        self.centre.setCurrentIndex(0)
+        self._sync()
+
+    def _open_failed(self, serial, text):
+        if serial != self._file:
+            return
+        log.warning("editor: %s", text)
+        self.close_file()
+        self.error_label.setText(text)
+        self.centre.setCurrentIndex(1)
+
+    def new_edits(self):
+        s = self.settings
+        developed = self.picture is not None and self.picture.developed
+        # a JPEG, PNG or WebP is a finished picture: no lens correction and no frame unless asked for
+        return params.defaults(s.lens_correction_on and not developed, s.frame_on and not developed,
+                               s.frame_width_mm, s.frame_color)
+
+    def new_export_options(self):
+        s = self.settings
+        options = export.clean_options({"format": s.export_format, "quality": s.jpeg_quality, "space": s.export_space,
+                                        "folder": s.export_folder, "ig": s.instagram_on, "ig_9x16": s.instagram_9x16,
+                                        "ig_1x1": s.instagram_1x1})
+        if self.of_session():
+            options.update(folder="", beside=True)      # photo, .sht and exports together in the session folder
+        return options
+
+    def of_session(self):
+        """True for a photo that lies in the session folder."""
+        s = self.settings
+        return self.path is not None and s.in_session and self.path.parent.resolve() == s.shot_folder.resolve()
+
+    def _opened(self, serial, opened):
+        if serial != self._file:
+            return
+        data = self._sidecar
+        if data is not None and opened.sha256 and not sidecar.matches(data, opened.size, opened.sha256):
+            if not dialogs.other_raw(self):
+                self._open_failed(serial, "This edit file was made for a different RAW file.")
+                return
+        self.picture, self._sha, self.opening = opened.picture, opened.sha256, False
+        base = self.new_edits()
+        options = self.new_export_options()
+        if data is not None:
+            current = params.clean(data.get("edits"), base)
+            self.history = history.History.from_json(data.get("history"), current, base)
+            self._created = data.get("created")
+            last = data.get("last_export")
+            if isinstance(last, dict):
+                self.last_export = last
+                options = export.clean_options(last.get("options"), options)
+        else:
+            self.history = history.History(base)
+        self.work = self.history.edits
+        self._saved_edits = self.history.edits
+        self.export_panel.set_options(options, self.path)
+        self.export_panel.set_busy(self.exporter is not None)
+        self.canvas.message = ""
+        self.canvas.fit()
+        opened_as = self.path
+        if self.sht_path is not None and (self.sht_path.parent != self.path.parent or self.other_name()):
+            opened_as = self.sht_path
+            if getattr(self, "_relocated", False) and data is not None:
+                self.save()                             # remember where the RAW is now (spec 7.3)
+        recent.add(self.recent_path(), opened_as)
+        self._sync()
+        log.info("editor: %s ready", self.path.name)
+
+    # ================================================================ edits and history
+
+    def geometry(self, variant="final"):
+        return geometry.Geometry(self.picture.W, self.picture.H, self.work, self.settings.default_ppi, variant)
+
+    def ruler_ppi(self):
+        return self.geometry("final").ppi
+
+    def original_aspect(self):
+        w, h = geometry.rotated_size(self.picture.W, self.picture.H, self.work["rotation"])
+        return w / h
+
+    def as_shot(self):
+        return self.picture.as_shot
+
+    def preview(self, change):
+        """A change while it is being made: shown, not yet in the history."""
+        if self.picture is None:
+            return
+        change(self.work)
+        self.tools.update_from()
+        self.refresh()
+
+    def commit(self, tool, label=None, merge=True):
+        """The working edits become a step of the history."""
+        if self.picture is None or self.history is None:
+            return
+        self.history.add(tool, label or label_for(tool, self.work), self.work, merge)
+        self.work = self.history.edits
+        self._sync()
+
+    def apply(self, tool, label, change, merge=True):
+        if self.picture is None:
+            return
+        change(self.work)
+        self.commit(tool, label, merge)
+
+    def rotate(self, clockwise):
+        if self.picture is None or self.mode is not None:
+            return
+        self.work = geometry.rotate_edits(self.work, clockwise)
+        self.commit("rotate", "Rotate right" if clockwise else "Rotate left", merge=False)
+        self.canvas.fit()
+
+    def work_changed(self):
+        """A tool mode has changed the working edits."""
+        self.tools.update_from()
+        self.refresh()
+        if self.mode is not None and self.mode.name == "perspective" and self.mode.pinned is not None:
+            self.show_loupe_at_corner(self.mode.pinned)
+        self.canvas.update()
+
+    def _move(self, move):
+        if self.history is None or self.mode is not None:
+            return
+        if move():
+            self.work = self.history.edits
+            self._sync()
+
+    def undo(self):
+        self._move(lambda: self.history.undo())
+
+    def redo(self):
+        self._move(lambda: self.history.redo())
+
+    def go_to_step(self, index):
+        self._move(lambda: self.history.go(index))
+
+    def reset_all(self):
+        if self.picture is None:
+            return
+        if self.mode is not None:
+            self.finish_mode(False)
+        self.work = self.new_edits()
+        self.commit("reset", "Reset all edits")
+
+    def settings_changed(self):
+        """The settings dialog was applied."""
+        if self.picture is not None:
+            self._asked.clear()
+            self._sync()
+
+    def choose_lens(self):
+        info = self.picture.lens_info(self.work["lens"])
+        dialog = dialogs.LensDialog(info, self.work["lens"]["profile"], self)
+        if dialog.exec():
+            profile = dialog.result_profile
+            self.apply("lens", "Lens profile", lambda e: e["lens"].update(profile=profile, on=True))
+
+    # ================================================================ tool modes
+
+    def start_mode(self, name):
+        if self.picture is None or self.mode is not None and self.mode.name == name:
+            return
+        if self.mode is not None:
+            self.finish_mode(False)
+        self.set_before(False)
+        if name == "perspective":
+            self.mode = PerspectiveMode(self)
+        elif name == "crop":
+            self.mode = CropMode(self)
+            self.tools.fill_ratios(self.mode.ratio, self.work["perspective"]["real_size"])
+        else:
+            self.mode = PickerMode(self)
+        self.canvas.mode = self.mode
+        if self.mode.margin is not None:
+            self.canvas.margin = self.mode.margin
+            self.canvas.fit()
+        self.canvas.setFocus()
+        self._sync()
+        if name == "crop":
+            self.update_crop_info()
+
+    def toggle_picker(self):
+        if self.mode is not None and self.mode.name == "wb":
+            self.finish_mode(False)
+        else:
+            self.start_mode("wb")
+
+    def finish_mode(self, keep):
+        mode, self.mode = self.mode, None
+        if mode is None:
+            return
+        self.canvas.mode = None
+        self.canvas.loupe = None
+        self._loupe_at = None
+        self._drop_around()
+        self.canvas.unsetCursor()
+        if mode.margin is not None:
+            self.canvas.margin = 18
+        if keep and mode.name == "perspective":
+            self._crop_to_guides()
+            self.commit("perspective")
+        elif keep and mode.name == "crop":
+            self.commit("crop")
+        else:
+            self.work = self.history.edits
+        if mode.margin is not None:
+            self.canvas.fit()
+        self._sync()
+
+    def _crop_to_guides(self):
+        pers = self.work["perspective"]
+        rect = geometry.guide_rect(pers)
+        previous = geometry.guide_rect(self.history.edits["perspective"])
+        placed = any(c is not None for c in pers["corners"])
+        if pers["crop_to_guides"] and rect and placed:
+            self.work["crop"] = {"rect": rect, "ratio": "artwork" if pers["real_size"] else "free"}
+        elif previous and self.work["crop"]["rect"] == previous:        # the crop came from the guides
+            self.work["crop"] = {"rect": None, "ratio": "free"}
+
+    def update_crop_info(self):
+        if self.mode is None or self.mode.name != "crop":
+            return
+        geo = self.geometry("final")
+        unit, res = self.settings.length_unit, self.settings.resolution_unit
+        self.tools.crop_info.setText(units.fmt_size(geo.crop[2], geo.crop[3], geo.ppi, unit, res))
+
+    def pick_white(self, rect):
+        """rect: (x0, y0, x1, y1) in pixels of the picture on the screen."""
+        geo = self.geometry("final")
+        z = min(1.0, max(self.canvas.current_zoom(), 800.0 / max(geo.out_w, geo.out_h)))
+        x0, y0, x1, y1 = rect
+        box = (int(x0 * z), int(y0 * z), max(2, int(round((x1 - x0) * z))), max(2, int(round((y1 - y0) * z))))
+        self.worker.request("pick", {"edits": copy.deepcopy(self.work), "variant": "final", "z": z, "rect": box})
+
+    def _picked(self, result):
+        if self.picture is None:
+            return
+        if self.mode is not None and self.mode.name == "wb":
+            self.finish_mode(False)
+        if result is None:
+            self.message("No white balance can be taken there.")
+            return
+        temp, tint = result
+        self.apply("wb", None, lambda e: e["wb"].update(mode="custom", temp=float(round(temp)),
+                                                          tint=float(round(tint))))
+
+    # ================================================================ pictures
+
+    def _variant(self):
+        return "nocrop" if self.mode is not None and self.mode.name in ("perspective", "crop") else "final"
+
+    def refresh(self):
+        """Ask for every picture the screen needs; what is already there is not asked again."""
+        if self.picture is None or self.work is None:
+            return
+        variant = self._variant()
+        geo = self.geometry(variant)
+        frame = self.work["frame"]
+        self.canvas.set_picture_shape(geo.out_w, geo.out_h, geo.frame_px, frame["color"])
+        self._ask("base", self.work, geo, variant)
+        self._ask("detail", self.work, geo, variant)
+        self._ask_around(geo)
+        if self.canvas.split:
+            before = params.without_tone(self.work)
+            self._ask("before_base", before, geo, variant)
+            self._ask("before_detail", before, geo, variant)
+        self.navigator.update()
+        self._update_status()
+
+    def _base_scale(self):
+        return min(1.0, self.canvas.fit_zoom())
+
+    def _ask(self, slot, edits, geo, variant):
+        detail = slot.endswith("detail")
+        rect = None
+        if detail:
+            zoom = min(1.0, self.canvas.current_zoom())
+            if not self.canvas.is_zoomed() or zoom <= self._base_scale() * 1.02:
+                self.worker.cancel(slot)
+                self._asked.pop(slot, None)
+                return
+            z = zoom
+            x0, y0, x1, y1 = self.canvas.visible_rect()
+            W, H = max(1, int(round(geo.out_w * z))), max(1, int(round(geo.out_h * z)))
+        else:
+            z = self._base_scale()
+        key = json.dumps([edits, variant, z, geo.out_w, geo.out_h], sort_keys=True)
+        previous = self._asked.get(slot)
+        if detail:
+            need = (math.floor(x0 * W), math.floor(y0 * H), math.ceil(x1 * W), math.ceil(y1 * H))
+            if previous and previous[0] == key:
+                have = previous[1]
+                if have[0] <= need[0] and have[1] <= need[1] and have[2] >= need[2] and have[3] >= need[3]:
+                    return
+            mx, my = int((need[2] - need[0]) * 0.15) + 8, int((need[3] - need[1]) * 0.15) + 8
+            have = (max(0, need[0] - mx), max(0, need[1] - my), min(W, need[2] + mx), min(H, need[3] + my))
+            rect = (have[0], have[1], have[2] - have[0], have[3] - have[1])
+        else:
+            have = None
+            if previous and previous[0] == key:
+                return
+        self._asked[slot] = (key, have)
+        self._serial += 1
+        meta = {"file": self._file, "z": z, "x": rect[0] if rect else 0, "y": rect[1] if rect else 0,
+                "size": (geo.out_w, geo.out_h)}
+        self.worker.request(slot, {"edits": copy.deepcopy(edits), "variant": variant, "z": z, "rect": rect,
+                                   "ppi": self.settings.default_ppi, "serial": self._serial, "meta": meta,
+                                   "histogram": slot == "base"})
+
+    def _ask_around(self, geo):
+        """In perspective mode, at Fit or further out: what lies past the picture's edges, as far as the screen goes."""
+        canvas = self.canvas
+        if (self.mode is None or self.mode.name != "perspective" or canvas.current_zoom() > canvas.fit_zoom() * 1.001
+                or all(c is None for c in self.work["perspective"]["corners"])):
+            self._drop_around()
+            return
+        z = min(1.0, canvas.current_zoom())
+        ax, ay = canvas.to_image(QPointF(0, 0))
+        bx, by = canvas.to_image(QPointF(canvas.width(), canvas.height()))
+        rect = (math.floor(ax * z), math.floor(ay * z), math.ceil((bx - ax) * z), math.ceil((by - ay) * z))
+        key = json.dumps([self.work, z, rect], sort_keys=True)
+        if self._asked.get("around", (None,))[0] == key:
+            return
+        self._asked["around"] = (key, None)
+        self._serial += 1
+        meta = {"file": self._file, "z": z, "x": rect[0], "y": rect[1], "size": (geo.out_w, geo.out_h)}
+        self.worker.request("around", {"edits": copy.deepcopy(self.work), "variant": "nocrop", "z": z, "rect": rect,
+                                       "outside": True, "ppi": self.settings.default_ppi, "serial": self._serial,
+                                       "meta": meta})
+
+    def _drop_around(self):
+        self.worker.cancel("around")
+        self._asked.pop("around", None)
+        self.canvas.around = None
+        self._shown["around"] = self._serial        # a picture still being made is not wanted any more
+
+    def _rendered(self, result):
+        meta = result.meta
+        if meta["file"] != self._file or self.picture is None:
+            return
+        if result.slot == "loupe":
+            self._loupe_arrived(result)
+            return
+        if result.serial <= self._shown.get(result.slot, 0):
+            return
+        self._shown[result.slot] = result.serial
+        layer = Layer(qimage_of(result.pixels), meta["z"], meta["x"], meta["y"], meta["size"], result.serial)
+        setattr(self.canvas, result.slot, layer)
+        if result.slot == "base":
+            self.navigator.set_image(layer.image)
+        self.canvas.update()
+
+    def _histogram_ready(self, file, data):
+        if file == self._file and self.picture is not None:
+            self.histogram.set_data(data)
+
+    def _view_changed(self):
+        if self.picture is not None:
+            self.refresh()
+            if self.mode is not None and self.mode.name == "perspective" and self.mode.pinned is not None:
+                self.show_loupe_at_corner(self.mode.pinned)
+
+    def set_before(self, on):
+        on = bool(on) and self.picture is not None and (self.mode is None or self.mode.name == "wb")
+        self.act_before.setChecked(on)
+        set_on(self.status.before_button, on)
+        if on == self.canvas.split:
+            return
+        self.canvas.split = on
+        if on:
+            self.canvas.split_at = 0.5
+        else:
+            self.canvas.before_base = self.canvas.before_detail = None
+            for slot in ("before_base", "before_detail"):
+                self.worker.cancel(slot)
+                self._asked.pop(slot, None)
+        self.refresh()
+        self.canvas.update()
+
+    # ---- the loupe
+
+    def loupe_follow(self, pos):
+        """The loupe shows the picture around this widget position, about four times larger."""
+        if self.picture is None or self.mode is None or self.mode.name != "perspective":
+            return
+        canvas = self.canvas
+        ix, iy = canvas.to_image(pos)
+        view = canvas.current_zoom()
+        z = min(1.0, LOUPE_MAGNIFY * view)
+        covered = LOUPE_SIZE * canvas.dpr() / (LOUPE_MAGNIFY * view)        # picture pixels in the loupe
+        n = max(8, int(round(covered * z)))
+        want = (int(round(ix * z - n / 2)), int(round(iy * z - n / 2)))
+        self._loupe_at = (QPointF(pos), ix, iy, covered)
+        image = canvas.loupe[0] if canvas.loupe else None
+        left, top = want[0] / z, want[1] / z                                # what the loupe really shows
+        lines = self._loupe_lines(left, top, n / z)
+        canvas.loupe = (image, QPointF(pos), LOUPE_SIZE, lines, None)
+        canvas.update()
+        self._ask_loupe(z, want, n)
+
+    def _ask_loupe(self, z, want, n):
+        self._serial += 1
+        meta = {"file": self._file, "n": n}
+        self.worker.request("loupe", {"edits": copy.deepcopy(self.work), "variant": "nocrop", "z": z,
+                                      "rect": (want[0], want[1], n, n), "outside": True, "serial": self._serial,
+                                      "meta": meta})
+
+    def _loupe_lines(self, left, top, covered):
+        """The guides that cross the loupe, which shows `covered` picture pixels from (left, top):
+        ("h" or "v", position in the loupe as a fraction)."""
+        pers = self.work["perspective"]
+        lines = []
+        for kind, values, size, first in (("h", pers["guides_h"], self.canvas.image_h, top),
+                                          ("v", pers["guides_v"], self.canvas.image_w, left)):
+            for value in values:
+                if value is not None:
+                    f = (value * size - first) / covered
+                    if 0 <= f <= 1:
+                        lines.append((kind, f))
+        return lines
+
+    def _loupe_arrived(self, result):
+        if self._loupe_at is None or self.canvas.loupe is None:
+            return
+        n = result.meta["n"]
+        out = np.zeros((n, n, 4), np.uint8)
+        out[...] = (30, 30, 30, 255)                        # where there is no picture
+        part = result.pixels[:n, :n]
+        out[...] = np.where(part[..., 3:] > 0, part, out)
+        self.canvas.loupe = (qimage_of(out),) + self.canvas.loupe[1:]
+        self.canvas.update()
+
+    def loupe_hide(self):
+        self._loupe_at = None
+        self.canvas.loupe = None
+        self.worker.cancel("loupe")
+        self.canvas.update()
+
+    def show_loupe_at_corner(self, index):
+        """The frame that stays open on a corner: the guides' crossing (or the free point) in the middle, one pixel of
+        the photo at least FRAME_PIXEL screen pixels, beside the corner and towards the middle of the picture."""
+        corner = self.work["perspective"]["corners"][index]
+        target = corner and (corner.get("d") or geometry.guide_target(self.work["perspective"], index))
+        if not target:
+            self.mode.pinned = None
+            self.loupe_hide()
+            return
+        geo, canvas, dpr = self.geometry("nocrop"), self.canvas, self.canvas.dpr()
+        each = max(FRAME_PIXEL, int(round(LOUPE_MAGNIFY * canvas.current_zoom())))     # screen pixels per pixel
+        n = max(8, int(round(FRAME_SIZE * dpr / each)))
+        size = n * each / dpr
+        gx, gy = target[0] * geo.out_w, target[1] * geo.out_h
+        want = (int(round(gx - n / 2)), int(round(gy - n / 2)))
+        at = canvas.to_widget(target[0] * canvas.image_w, target[1] * canvas.image_h)
+        x = at.x() + 40 if index in (0, 3) else at.x() - 40 - size
+        y = at.y() + 40 if index in (0, 1) else at.y() - 40 - size
+        frame = QRectF(min(max(0.0, x), canvas.width() - size), min(max(0.0, y), canvas.height() - size), size, size)
+        image = canvas.loupe[0] if canvas.loupe else None
+        self._loupe_at = index
+        self.frame_pixels = n
+        canvas.loupe = (image, at, size, self._loupe_lines(want[0], want[1], n), frame)
+        canvas.update()
+        self._ask_loupe(1.0, want, n)
+
+    # ================================================================ saving and exporting
+
+    def is_dirty(self):
+        return self.history is not None and self.history.edits != self._saved_edits
+
+    def save(self):
+        """Write the .sht next to the RAW (or where it was opened from). True when it worked."""
+        if self.history is None or self.path is None:
+            return False
+        if self.mode is not None:
+            self.finish_mode(True)
+        record = sidecar.raw_record(self.path, self.sht_path, self._sha)
+        last = dict(self.last_export or {}, options=dict(self.export_panel.options))
+        data = sidecar.document(record, self.history.edits, self.history.to_json(), last, self._created)
+        try:
+            sidecar.write(self.sht_path, data, self._keep_damaged)
+        except sidecar.SidecarError as e:
+            dialogs.warn(self, "Save", str(e))
+            return False
+        self._keep_damaged = False
+        self._created, self._sidecar, self.last_export = data["created"], data, data["last_export"]
+        self._saved_edits = self.history.edits
+        self.message(f"Saved {self.sht_path.name}")
+        self._update_status()
+        return True
+
+    def other_name(self):
+        """The name of an edit file that is not named after its photo ("Save As"), without .sht; otherwise None."""
+        if self.sht_path is None or self.path is None or self.sht_path.name == sidecar.path_for(self.path).name:
+            return None
+        name = self.sht_path.stem
+        return Path(name).stem if Path(name).suffix.lower() in sidecar.IMAGE_SUFFIXES else name
+
+    def shown_name(self):
+        return self.sht_path.name if self.other_name() else self.path.name
+
+    def ask_save_as(self):
+        suggested = self.sht_path.with_name(f"{self.other_name() or self.path.stem}_2{sidecar.EXTENSION}")
+        return dialogs.save_as(self, suggested)
+
+    def save_as(self):
+        """Write the edits to a new .sht and go on with that one; the earlier file stays as it was saved."""
+        if self.history is None or self.path is None:
+            return False
+        name = self.ask_save_as()
+        if not name:
+            return False
+        target = Path(name).absolute()
+        if target.suffix.lower() != sidecar.EXTENSION:
+            target = target.with_name(target.name + sidecar.EXTENSION)
+        before = self.sht_path, self._keep_damaged, self._created
+        if target != self.sht_path:
+            self.sht_path, self._keep_damaged, self._created = target, False, None
+        if not self.save():
+            self.sht_path, self._keep_damaged, self._created = before
+            return False
+        recent.add(self.recent_path(), self.sht_path)
+        return True
+
+    def ask_overwrite(self, names):
+        return dialogs.overwrite(self, names)
+
+    def export_now(self):
+        if self.picture is None or self.exporter is not None or self.history is None:
+            return False
+        if self.mode is not None:
+            self.finish_mode(True)
+        options = dict(self.export_panel.options)
+        name = self.other_name()
+        existing = [p.name for _, p in export.targets(self.path, options, name=name)
+                    if p.exists() and not p.samefile(self.path)]
+        number = 1
+        if existing:
+            answer = self.ask_overwrite(existing)
+            if answer == "cancel":
+                return False
+            if answer == "keep":
+                number = export.free_number(self.path, options, name)
+        if any(p.exists() and p.samefile(self.path) for _, p in export.targets(self.path, options, number, name)):
+            number = export.free_number(self.path, options, name)          # the photo itself is never written over
+        files = [p for _, p in export.targets(self.path, options, number, name)]
+        self.last_export = {"options": options, "time": datetime.now().isoformat(timespec="seconds"),
+                            "files": [str(p) for p in files]}
+        self.save()                             # exporting also saves the edits (spec 7.3)
+        self._remember_choices(options)
+        s = self.settings
+        job = {"edits": copy.deepcopy(self.history.edits), "raw_path": self.path, "options": options,
+               "number": number, "name": name, "ppi": s.default_ppi, "ig_background": s.instagram_background,
+               "ig_sizes": {"9x16": tuple(s.instagram_size_9x16), "1x1": tuple(s.instagram_size_1x1)}}
+        self.exporter = ExportThread(self.picture, self.worker.backend.name, job, self)
+        self.exporter.progress.connect(self._export_progress)
+        self.exporter.done.connect(self._export_done)
+        self.exporter.failed.connect(self._export_failed)
+        self.export_panel.set_busy(True)
+        self.status.progress.setValue(0)
+        self.status.progress.show()
+        self.exporter.start()
+        return True
+
+    def _remember_choices(self, o):
+        """The export choices become the defaults for new photos (spec chapter 8)."""
+        s = self.settings
+        s.export_format, s.jpeg_quality, s.export_space = o["format"], o["quality"], o["space"]
+        if not self.of_session():                       # the folder chosen for other photos is left as it is
+            s.export_folder = o["folder"]
+        s.instagram_on = o["ig"]
+        s.instagram_9x16, s.instagram_1x1 = o["ig_9x16"], o["ig_1x1"]
+        save_settings(s)
+
+    def _export_progress(self, fraction, text):
+        self.export_panel.set_progress(fraction)
+        self.status.progress.setValue(int(fraction * 1000))
+        self.status.message.setText(f"Export: {text}…" if fraction < 1 else "")
+
+    def _export_end(self):
+        thread, self.exporter = self.exporter, None
+        if thread is not None:
+            thread.wait()
+            thread.deleteLater()
+        self.status.progress.hide()
+
+    def _export_done(self, result):
+        self._export_end()
+        self._exported = result.files
+        self.export_panel.set_done(bool(result.files))
+        text = f"Exported {result.files[0].name}" + (f" and {len(result.files) - 1} more"
+                                                     if len(result.files) > 1 else "")
+        text += f" in {result.seconds:.1f} s"
+        if result.blank:
+            text += " — places without picture were filled with the frame colour"
+        if result.notes:
+            text += " — " + "; ".join(result.notes)
+        self.message(text, warn=bool(result.blank or result.notes))
+        self.export_finished.emit()
+
+    def _export_failed(self, text):
+        self._export_end()
+        self.export_panel.set_done(False)
+        self.status.message.setText("")
+        dialogs.warn(self, "Export", text)
+        self.export_finished.emit()
+
+    def _show_export_folder(self):
+        if self._exported:
+            self.folder_requested.emit(self._exported[0].parent)
+
+    def busy_exporting(self):
+        return self.exporter is not None
+
+    def shutdown(self):
+        """The application is closing: wait for the threads."""
+        if self.exporter is not None:
+            self.exporter.wait()
+        self.metadata.clear()
+        self.worker.stop()
+
+    # ================================================================ what the screen says
+
+    def message(self, text, warn=False):
+        self.status.message.setStyleSheet(f"color: {theme.WARNING};" if warn else "")
+        self.status.message.setText(text)
+        self.status.message.setToolTip(text)
+        self._message_timer.start(MESSAGE_MS)
+
+    def title(self):
+        if self.path is None:
+            return "Shoot editor"
+        return f"Shoot editor: {self.shown_name()}" + ("*" if self.is_dirty() else "")
+
+    def _update_status(self):
+        s = self.status
+        self.title_changed.emit(self.title())
+        if self.picture is None or self.history is None:
+            s.file.setText(self.shown_name() if self.path else "")
+            for label in (s.size, s.zoom, s.warning):
+                label.setText("")
+            return
+        if self.is_dirty():
+            state = "not saved"
+        elif self._sidecar is not None:
+            state = "saved"
+        else:
+            state = "no changes"
+        photo = f" ({self.path.name})" if self.other_name() else ""
+        s.file.setText(f"{self.shown_name()}{photo} — {state}")
+        geo = self.geometry("final")
+        unit, res = self.settings.length_unit, self.settings.resolution_unit
+        text = units.fmt_size(geo.out_w, geo.out_h, geo.ppi, unit, res)
+        if geo.frame_px:
+            fw, fh = geo.framed_size
+            text += f"   (with frame {fw} × {fh} px)"
+        s.size.setText(text)
+        s.zoom.setText(f"{self.canvas.current_zoom() * 100:.0f} %")
+        s.warning.setText("Parts without picture" if self._has_blank() else "")
+
+    def _has_blank(self):
+        """True when the perspective or the lens leaves places inside the picture that no part of the photo covers."""
+        pers = self.work["perspective"]
+        if all(c is None for c in pers["corners"]):
+            return False
+        geo = self.geometry(self._variant())
+        M = geo.out_to_base()
+        t = np.linspace(0.0, 1.0, 33)
+        w, h = geo.out_w, geo.out_h
+        u = np.concatenate([t * w, t * w, np.zeros_like(t), np.full_like(t, w)])
+        v = np.concatenate([np.zeros_like(t), np.full_like(t, h), t * h, t * h])
+        p = M @ np.stack([u, v, np.ones_like(u)])
+        x, y = p[0] / p[2], p[1] / p[2]
+        return bool((x < -1.5).any() or (y < -1.5).any() or (x > self.picture.W + 1.5).any()
+                    or (y > self.picture.H + 1.5).any())
+
+    def _sync(self):
+        """Everything on the screen follows the state."""
+        ready = self.picture is not None and self.history is not None
+        busy_mode = self.mode is not None
+        self.tools.setEnabled(ready)
+        self.export_panel.setEnabled(ready)
+        self.reset_button.setEnabled(ready)
+        self.history_panel.setEnabled(ready and not busy_mode)
+        self.history_panel.show_history(self.history)
+        for action in (self.act_save, self.act_save_as, self.act_export, self.act_reset, self.act_fit, self.act_before):
+            action.setEnabled(ready)
+        self.act_undo.setEnabled(ready and not busy_mode and self.history.can_undo())
+        self.act_redo.setEnabled(ready and not busy_mode and self.history.can_redo())
+        self.status.fit_button.setEnabled(ready)
+        self.status.before_button.setEnabled(ready)
+        if ready:
+            self.tools.update_from()
+            self.refresh()
+            self.canvas.update()
+        self._update_status()
+
+    def keyPressEvent(self, event):
+        if self.mode is not None:
+            if self.mode.name == "perspective" and self.mode.pinned is not None and self.mode.key(self.canvas, event):
+                return                  # an open corner frame takes Enter and Esc wherever the focus is
+            if event.key() == Qt.Key.Key_Escape:
+                self.finish_mode(False)
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.mode.name != "wb":
+                self.finish_mode(True)
+                return
+        super().keyPressEvent(event)
