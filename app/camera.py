@@ -135,6 +135,7 @@ import signal
 import struct
 import subprocess
 import threading
+import sys
 import time
 from datetime import datetime
 from multiprocessing import shared_memory
@@ -802,7 +803,9 @@ def _worker_main(cmd_q, evt_q, shm_name, log_path, opts):
     # libgphoto2's own errors and warnings into the log, nothing below that (it would be slow)
     gp_mapping = {gp.GP_LOG_VERBOSE: 5, gp.GP_LOG_DEBUG: 5, gp.GP_LOG_DATA: 5}
     log_handle = gp.use_python_logging(gp_mapping)
-    shm = shared_memory.SharedMemory(name=shm_name, track=False)    # the client owns and removes it
+    # the client owns and removes it. track=False is new in Python 3.13; before that the worker shares the client's
+    # resource tracker, so attaching without it registers the same name a second time, which changes nothing
+    shm = shared_memory.SharedMemory(name=shm_name, **({"track": False} if sys.version_info >= (3, 13) else {}))
     slots = _FrameSlots(shm.buf)
     try:
         _Worker(gp, cmd_q, evt_q, slots, opts).run()

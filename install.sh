@@ -9,10 +9,8 @@
 #      only without lens correction.
 #   4. The entry in the application menu.
 #
-# What has to come from the system is installed by you first. On Fedora:
-#
-#   sudo dnf install gcc make pkgconf-pkg-config curl xz python3-devel python3-pyside6 python3-numpy \
-#                    libusb1-devel libtool-ltdl-devel libexif-devel perl-Image-ExifTool lensfun-devel
+# What has to come from the system is installed by you first: INSTALL.md lists the command for Fedora, Ubuntu, Debian,
+# Arch and openSUSE.
 #
 # Safe to run again. If you move the folder, delete .venv and .gphoto and run it again.
 here="$(dirname "$(readlink -f "$0")")"
@@ -25,20 +23,18 @@ LENSFUNPY_URL="https://github.com/letmaik/lensfunpy/archive/refs/tags/v1.6.1.tar
 LENSFUNPY_SHA256=a7ed253458b7fa3f62e89ac8561595991fc8d3e74faa2702d259b2d27ada4107
 PREFIX="$here/.gphoto"
 BUILD="$here/.build"
-FEDORA="sudo dnf install gcc make pkgconf-pkg-config curl xz python3-devel python3-pyside6 python3-numpy libusb1-devel libtool-ltdl-devel libexif-devel perl-Image-ExifTool lensfun-devel"
 
 fail() {
     echo >&2
     echo "Shoot: $1" >&2
-    echo "On Fedora, install this first and run ./install.sh again:" >&2
-    echo "    $FEDORA" >&2
+    echo "Install the system packages listed for your Linux in INSTALL.md, then run ./install.sh again." >&2
     exit 1
 }
 
 new_enough() { [ -n "$1" ] && [ "$(printf '%s\n%s\n' "$NEEDED" "$1" | sort -V | head -n 1)" = "$NEEDED" ]; }
 
 build_libgphoto2() {
-    for tool in gcc make pkg-config curl xz sha256sum; do
+    for tool in gcc make pkg-config curl xz sha256sum cmp; do
         command -v "$tool" >/dev/null 2>&1 || fail "'$tool' is not installed."
     done
     pkg-config --exists libusb-1.0 || fail "the libusb development files are missing (without them there is no USB)."
@@ -85,11 +81,11 @@ fi
     || fail "python-gphoto2 could not be built (see above)."
 .venv/bin/python -m pip install -r requirements.txt || fail "the Python packages could not be installed (see above)."
 install_lensfunpy \
-    || echo "Shoot: lens correction is left out. Install lensfun-devel and run ./install.sh again to add it." >&2
+    || echo "Shoot: lens correction is left out. Install the lensfun development package (see INSTALL.md) and run ./install.sh again to add it." >&2
 command -v exiftool >/dev/null 2>&1 \
-    || echo "Shoot: exiftool is not installed (perl-Image-ExifTool): the editor shows no metadata." >&2
+    || echo "Shoot: exiftool is not installed (see INSTALL.md): the editor shows no metadata." >&2
 .venv/bin/python -c "
-import sys, PySide6, numpy, gphoto2, rawpy, cv2, pyopencl, imagecodecs, PIL
+import sys, PySide6.QtWidgets, PySide6.QtNetwork, numpy, gphoto2, rawpy, cv2, pyopencl, imagecodecs, PIL
 lib = gphoto2.gp_library_version(gphoto2.GP_VERSION_SHORT)[0]
 print('PySide6', PySide6.__version__, '/ NumPy', numpy.__version__, '/ libgphoto2', lib)
 sys.exit(tuple(map(int, lib.split('.')[:3])) < tuple(map(int, '$NEEDED'.split('.'))))

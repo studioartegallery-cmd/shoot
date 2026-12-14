@@ -23,6 +23,9 @@ no promise of support.**
 Computer: Fedora 45 with KDE Plasma, Python 3.15. Other cameras, lenses and Linux systems may work in part or not at
 all.
 
+On Ubuntu, Debian, Arch and openSUSE, Shoot has been installed and tested automatically on a clean system, but **not
+yet with a camera or on a real desktop**: see the [installation guide](INSTALL.md#what-you-need).
+
 ## Lenses make a difference
 
 Some of what Shoot can do depends on the lens, and on how autofocus is switched on or off for it.
@@ -51,9 +54,10 @@ tethering, EOS Utility).
 **Your photos go to the computer, not to the memory card.** While connected, Shoot sets the camera to keep each photo in
 its own memory only until the computer has saved it. This also applies to photos taken with the camera's shutter button.
 
-## Install (Fedora)
+## Install
 
-The [installation guide](INSTALL.md) goes through this step by step, with help for when something goes wrong.
+The commands below are for **Fedora**. The [installation guide](INSTALL.md) has them for Ubuntu, Linux Mint, Debian,
+Arch and openSUSE too, goes through each step and says what to do when something goes wrong.
 
 1. Install what has to come from the system:
 
