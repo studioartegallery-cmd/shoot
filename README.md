@@ -257,4 +257,5 @@ Co-authored by Claude Sonnet 5.5.
 
 ## License
 
-The code is under the MIT license. The name "Shoot!" and the logo are not: see [LICENSE](LICENSE).
+The code is under the MIT license. The name "Shoot!"™ and the logo are not: © 2026 Enrico Malatesta, all rights
+reserved. See [LICENSE](LICENSE).
