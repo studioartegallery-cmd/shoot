@@ -252,7 +252,8 @@ are public, so check what you attach: the log contains folder paths and camera d
 ## Credits
 
 Shoot! concept and creation by Enrico Malatesta.  
-Code assistant: Claude.
+Code assistant: Claude Code, made by Anthropic.  
+Co-authored by Claude Sonnet 5.5.
 
 ## License
 
