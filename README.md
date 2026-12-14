@@ -249,6 +249,11 @@ listed in `cameras.lib` has the features that depend on it switched off.
 Use **Issues** on this GitHub page. Please say which camera, lens and Linux system you have, and what you saw. Issues
 are public, so check what you attach: the log contains folder paths and camera details.
 
+## Credits
+
+Shoot! concept and creation by Enrico Malatesta.  
+Code assistant: Claude.
+
 ## License
 
 The code is under the MIT license. The name "Shoot!" and the logo are not: see [LICENSE](LICENSE).
