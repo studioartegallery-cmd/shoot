@@ -188,6 +188,7 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
 - **Light sensor:** how evenly the light fell on a RAW photo, see [Light sensor](#light-sensor).
 - **Export:** JPEG or PNG (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
 - **Metadata:** what the file says about the photo, in the left sidebar.
+- **Film strip and compare:** put a second photo beside the one you are editing, see [below](#film-strip-and-compare).
 
 Each tool is a box that opens and closes with a click on its title, and the editor remembers which are open.
 
@@ -198,6 +199,22 @@ In **perspective**, pull the guides out of the rulers onto the edges of the artw
 in place, click near the corner: a magnified frame opens, and the arrow keys move the picture one pixel at a time
 (Shift: 10, Ctrl: 20). Enter keeps it, Esc takes it back.
 
+### Film strip and compare
+
+Under the picture is a strip of the photos in the same folder as the one you are editing; exported pictures are
+left out. The thumbnails are the camera's previews, so they do not show your edits, and a dot marks the photos that
+have a `.sht` file. **Double-click** a photo to edit it.
+
+**Click** another photo to compare. It appears on the right with its own edits, and the settings of both stand
+under them, what differs in bold. The tools change only the left one. Close the comparison with **✕** or Esc.
+
+Both zoom together, and dragging the left photo moves both. If a detail is not in the same place on the two, zoom
+in and drag the **right** photo until it matches: from then on they move together like that. Double-click the right
+photo to undo it. If the camera was moved or turned between the two shots, they match only near the spot you lined
+up. Before / after is off while comparing.
+
+### Keys in the editor
+
 | Key in the editor | Action |
 |---|---|
 | Ctrl + O | Open |
@@ -206,6 +223,7 @@ in place, click near the corner: a magnified frame opens, and the arrow keys mov
 | Ctrl + E | Export |
 | Ctrl + Z / Ctrl + Shift + Z | Undo / redo |
 | B | Before / after |
+| Esc | Close the comparison |
 | Mouse wheel | Zoom |
 | Ctrl + Q | Back to the camera |
 

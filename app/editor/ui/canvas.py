@@ -1,4 +1,4 @@
-# 1.2
+# 1.4
 """The image area of the editor (spec 4.1, 4.6, 4.7): the picture on neutral dark grey, zoom with the wheel up to 200 %,
 panning, the frame, the checkerboard where there is no picture, the Before / After split and the loupe.
 
@@ -9,7 +9,13 @@ Coordinates
 
 What is drawn are "layers" rendered by the worker: a small one of the whole picture and, when zoomed in, a sharp one of
 the visible part. A tool mode (perspective, crop, white-balance picker) may draw on top and take the mouse and keys;
-without one, the light sensor (app/editor/ui/sensor.py) may draw its boxes and take the drags on them."""
+without one, the light sensor (app/editor/ui/sensor.py) may draw its boxes and take the drags on them.
+
+On the compare screen there are two canvases; `navigated`, `panned` and `follow` keep their zoom the same and their
+places together."""
+
+import json
+import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
@@ -21,6 +27,7 @@ MAX_ZOOM = 2.0
 MIN_OUT = 0.25                  # of Fit: how far a tool with `zoom_out` may step back from the picture
 WHEEL_STEP = 1.2
 SPLIT_GRAB = 9
+DROP = "drop"                   # wanted(): this slot is not needed
 
 
 class Layer:
@@ -56,6 +63,9 @@ def _checkerboard():
 class Canvas(QWidget):
     view_changed = Signal()                 # zoom, pan or size: other renders may be needed
     zoom_changed = Signal()
+    navigated = Signal()                    # zoomed or fitted by the user or the program, not just resized
+    panned = Signal(object)                 # moved: by how much, as fractions of the picture (0 where it could not)
+    double_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -156,6 +166,7 @@ class Canvas(QWidget):
         self.zoom = None
         self.center = QPointF(0.5, 0.5)
         self._moved(True)
+        self.navigated.emit()
 
     def set_zoom(self, zoom, anchor=None):
         """Zoom keeping the picture point under `anchor` (widget position) where it is."""
@@ -174,13 +185,66 @@ class Canvas(QWidget):
                               (iy - (anchor.y() - self.height() / 2) * d / zoom) / self.image_h)
         self._clamp()
         self._moved(True)
+        self.navigated.emit()
 
     def set_center(self, fx, fy):
         if self.zoom is None:
             return
+        before = QPointF(self.center)
         self.center = QPointF(fx, fy)
         self._clamp()
         self._moved(False)
+        self.panned.emit(self.center - before)
+
+    def follow(self, other, shift=None):
+        """The zoom and place of another canvas: 100 % is 100 % on both, and Fit stays Fit. The place is the same
+        fraction of the picture, or, with a shift (lined up by hand), the other's place plus so many pixels of the
+        picture, which holds at every zoom."""
+        if not self.has_picture:
+            return
+        zoom = None if other.zoom is None else min(self.max_zoom(), other.zoom)
+        if zoom is not None and zoom <= self.fit_zoom() * 1.001:
+            zoom = None
+        self.zoom = zoom
+        if zoom is None:
+            self.center = QPointF(0.5, 0.5)
+        elif shift is None:
+            self.center = QPointF(other.center)
+        else:
+            self.center = QPointF((other.center.x() * other.image_w + shift.x()) / self.image_w,
+                                  (other.center.y() * other.image_h + shift.y()) / self.image_h)
+        self._clamp()
+        self._moved(True)
+
+    # ---- what to render
+
+    def wanted(self, slot, edits, geo, variant, previous):
+        """What to ask a render thread for this slot ("…base": the whole picture, "…detail": the visible part,
+        sharp). previous: what was asked before, (key, covered rectangle). None: that will do; DROP: the slot is
+        not needed; otherwise (key, covered rectangle, scale, rectangle)."""
+        detail = slot.endswith("detail")
+        base = min(1.0, self.fit_zoom())
+        rect = have = None
+        if detail:
+            z = min(1.0, self.current_zoom())
+            if not self.is_zoomed() or z <= base * 1.02:
+                return DROP
+        else:
+            z = base
+        key = json.dumps([edits, variant, z, geo.out_w, geo.out_h], sort_keys=True)
+        if not detail:
+            return None if previous and previous[0] == key else (key, have, z, rect)
+        x0, y0, x1, y1 = self.visible_rect()
+        W, H = max(1, int(round(geo.out_w * z))), max(1, int(round(geo.out_h * z)))
+        need = (math.floor(x0 * W), math.floor(y0 * H), math.ceil(x1 * W), math.ceil(y1 * H))
+        if previous and previous[0] == key:
+            old = previous[1]
+            if old[0] <= need[0] and old[1] <= need[1] and old[2] >= need[2] and old[3] >= need[3]:
+                return None
+        mx, my = int((need[2] - need[0]) * 0.15) + 8, int((need[3] - need[1]) * 0.15) + 8
+        have = (max(0, need[0] - mx), max(0, need[1] - my), min(W, need[2] + mx), min(H, need[3] + my))
+        rect = (have[0], have[1], have[2] - have[0], have[3] - have[1])
+        return key, have, z, rect
 
     def _clamp(self):
         if self.zoom is None:
@@ -359,6 +423,8 @@ class Canvas(QWidget):
         if (event.button() == Qt.MouseButton.LeftButton and self.has_picture and self.mode is None
                 and self.sensor is not None and self.sensor.double(self, event.position())):
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):

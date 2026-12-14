@@ -1,6 +1,7 @@
-# 1.4
+# 1.6
 """The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
-middle, tools and histogram on the right, and its own status bar.
+middle (a film strip under it; a click on another photo there puts it beside this one to compare), tools and
+histogram on the right, and its own status bar.
 
 The view holds the state of one photo (history, working edits, save state) and asks the background threads of
 app/editor/ui/workers.py for every picture. The window around it only switches between Shoot and this view."""
@@ -18,12 +19,14 @@ from PySide6.QtGui import QAction, QImage, QKeySequence
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenuBar, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from app.editor import card, export, geometry, history, params, recent, sidecar, units
+from app.editor import card, export, geometry, history, params, recent, shots, sidecar, units
 from app.editor.ui import dialogs
-from app.editor.ui.canvas import Canvas, Layer, qimage_of
+from app.editor.ui.canvas import DROP, Canvas, Layer, qimage_of
 from app.editor.ui.card_mode import CardMode
+from app.editor.ui.compare import Column, Compare
 from app.editor.ui.sensor import ADVICE, SensorOverlay
 from app.editor.ui.crop import CropMode, PickerMode
+from app.editor.ui.filmstrip import Filmstrip
 from app.editor.ui.guides import PerspectiveMode
 from app.editor.ui.metadata import MetadataPanel
 from app.editor.ui.navigator import Navigator
@@ -33,6 +36,7 @@ from app.editor.ui.widgets import Section, button
 from app.editor.ui.workers import ExportThread, RenderThread
 from app.settings import SETTINGS_PATH
 from app.settings import save as save_settings
+from app.shotinfo import read_shot
 from app.ui import theme
 
 log = logging.getLogger("shoot.editor")
@@ -132,6 +136,7 @@ class EditorView(QWidget):
         self._exported = []
         self._loupe_at = None
         self._sensor_asked = None           # what the light sensor was last asked to read
+        self._shot = None                   # shutter, aperture, ISO of the open photo (for compare)
         self.frame_pixels = 1
 
     # ================================================================ building
@@ -175,10 +180,32 @@ class EditorView(QWidget):
         lv.addWidget(self.left_filler)
         h.addWidget(left)
 
+        self.column = Column(self.canvas)
+        self.compare = Compare(self)
+        self.compare.column.close_button.clicked.connect(self.close_compare)
+        self.canvas.navigated.connect(lambda: self._link(self.canvas, self.compare.canvas))
+        self.canvas.panned.connect(lambda delta: self._link(self.canvas, self.compare.canvas))
+        self.compare.canvas.navigated.connect(lambda: self._link(self.compare.canvas, self.canvas))
+        self.compare.canvas.panned.connect(self._line_up)
+        self.compare.canvas.double_clicked.connect(self._undo_line_up)
+        self._linking = False
+        pictures = QWidget()
+        ph = QHBoxLayout(pictures)
+        ph.setContentsMargins(0, 0, 0, 0)
+        ph.setSpacing(4)
+        ph.addWidget(self.column, 1)
+        ph.addWidget(self.compare.column, 1)
         self.centre = QStackedWidget()
-        self.centre.addWidget(self.canvas)
+        self.centre.addWidget(pictures)
         self.centre.addWidget(self._error_page())
-        h.addWidget(self.centre, 1)
+        self.filmstrip = Filmstrip()
+        self.filmstrip.chosen.connect(self.open_compare)
+        self.filmstrip.edit_requested.connect(self.edit_from_strip)
+        middle = QVBoxLayout()
+        middle.setSpacing(4)
+        middle.addWidget(self.centre, 1)
+        middle.addWidget(self.filmstrip)
+        h.addLayout(middle, 1)
 
         right = QFrame()
         right.setObjectName("panel")
@@ -370,7 +397,7 @@ class EditorView(QWidget):
         path = Path(path).absolute()
         if not self.confirm_leave():
             return False
-        self.close_file()
+        self.close_file(keep_compare=True)
         self.centre.setCurrentIndex(0)
         sht, data, raw = None, None, path
         note = ""
@@ -407,6 +434,14 @@ class EditorView(QWidget):
             dialogs.warn(self, "Edit file", note)
         self.path, self.sht_path, self._sidecar = Path(raw), sht, data
         self.opening = True
+        if self.compare.path == self.path:
+            self.close_compare()
+        self.compare.set_shift(None)            # it was lined up with the photo before
+        self._shot = read_shot([self.path])
+        self.column.name.setText(f"{self.path.name} — editing")
+        self.column.show_info([])
+        self.filmstrip.show_folder_of(self.path)
+        self.filmstrip.set_compared(self.compare.path)
         self.metadata.show_file(self.path)
         self.canvas.message = f"Opening {self.path.name}…"
         self.canvas.update()
@@ -415,8 +450,12 @@ class EditorView(QWidget):
         self._sync()
         return True
 
-    def close_file(self):
-        """Forget the photo (the caller has asked about unsaved changes)."""
+    def close_file(self, keep_compare=False):
+        """Forget the photo (the caller has asked about unsaved changes). keep_compare: another photo is about to
+        be opened, so the one beside it stays, and the strip too."""
+        if not keep_compare:
+            self.close_compare()
+            self.filmstrip.clear_strip()
         self._file += 1
         self.worker.close_picture()
         self._reset_state()
@@ -446,9 +485,10 @@ class EditorView(QWidget):
         self.error_label.setText(text)
         self.centre.setCurrentIndex(1)
 
-    def new_edits(self):
+    def new_edits(self, developed=None):
         s = self.settings
-        developed = self.picture is not None and self.picture.developed
+        if developed is None:
+            developed = self.picture is not None and self.picture.developed
         # a JPEG, PNG or WebP is a finished picture: no lens correction and no frame unless asked for
         return params.defaults(s.lens_correction_on and not developed, s.frame_on and not developed,
                                s.frame_width_mm, s.frame_color)
@@ -501,7 +541,98 @@ class EditorView(QWidget):
                 self.save()                             # remember where the RAW is now (spec 7.3)
         recent.add(self.recent_path(), opened_as)
         self._sync()
+        self._link(self.canvas, self.compare.canvas)
         log.info("editor: %s ready", self.path.name)
+
+    # ================================================================ the film strip and compare
+
+    def open_compare(self, path):
+        """Show this photo beside the one being edited (a click on the film strip)."""
+        path = Path(path).absolute()
+        if self.path is None or path == self.path:
+            return
+        if not path.is_file():
+            self.filmstrip.scan()
+            return
+        if self.compare.path is None:
+            self.set_before(False)
+            self.canvas.setMinimumSize(200, 200)
+            self.column.set_compare(True)
+            self.compare.column.set_compare(True)
+            self.compare.column.show()
+        self.compare.show(path)
+        self.filmstrip.set_compared(path)
+        self.act_before.setEnabled(False)
+        self.status.before_button.setEnabled(False)
+        self.show_compare_info()
+
+    def close_compare(self):
+        """Back to the normal editing screen."""
+        if self.compare.path is None:
+            return
+        self.compare.close()
+        self.compare.column.hide()
+        self.column.set_compare(False)
+        self.canvas.setMinimumSize(400, 300)
+        self.filmstrip.set_compared(None)
+        ready = self.picture is not None and self.history is not None
+        self.act_before.setEnabled(ready)
+        self.status.before_button.setEnabled(ready)
+
+    def edit_from_strip(self, path):
+        """A double click on the film strip: edit that photo."""
+        if Path(path) != self.path:
+            self.open_file(path)
+
+    def _link(self, source, other):
+        """Zoom and place of one canvas go to the other (compare), keeping them lined up."""
+        if self._linking or self.compare.path is None or not source.has_picture:
+            return
+        self._linking = True
+        shift = self.compare.shift
+        if shift is not None and source is self.compare.canvas:
+            shift = -shift
+        other.follow(source, shift)
+        self._linking = False
+
+    def _line_up(self, delta):
+        """The compared picture was dragged: it moved alone, and keeps this place beside the other from now on.
+        delta: how far it moved, as fractions; a direction in which it could not move keeps what it had."""
+        left, right = self.canvas, self.compare.canvas
+        moved_x, moved_y = abs(delta.x()) > 1e-12, abs(delta.y()) > 1e-12
+        if self.compare.path is None or not (left.has_picture and right.has_picture) or not (moved_x or moved_y):
+            return
+
+        def pixels(canvas, center):
+            return QPointF(center.x() * canvas.image_w, center.y() * canvas.image_h)
+
+        mine, now = pixels(left, left.center), pixels(right, right.center)
+        shift = self.compare.shift
+        shift = pixels(right, right.center - delta) - mine if shift is None else QPointF(shift)
+        if moved_x:
+            shift.setX(now.x() - mine.x())
+        if moved_y:
+            shift.setY(now.y() - mine.y())
+        self.compare.set_shift(shift)
+
+    def _undo_line_up(self):
+        if self.compare.shift is not None:
+            self.compare.set_shift(None)
+            self._link(self.canvas, self.compare.canvas)
+
+    def show_compare_info(self):
+        """The settings under both pictures, with what differs standing out."""
+        if self.compare.path is None:
+            return
+        mine, theirs = [], self.compare.settings()
+        if self.picture is not None and self.work is not None:
+            geo = self.geometry("final")
+            mine = shots.settings(self.work, self._shot, self.as_shot(), (geo.out_w, geo.out_h))
+        differing = set()
+        if mine and theirs:
+            differing = {a[0] for a, b in zip(mine, theirs) if a[1] != b[1]}
+        self.column.show_info(mine, differing)
+        self.compare.column.show_info(theirs or [], differing)
 
     # ================================================================ edits and history
 
@@ -888,38 +1019,15 @@ class EditorView(QWidget):
         self.navigator.update()
         self._update_status()
 
-    def _base_scale(self):
-        return min(1.0, self.canvas.fit_zoom())
-
     def _ask(self, slot, edits, geo, variant):
-        detail = slot.endswith("detail")
-        rect = None
-        if detail:
-            zoom = min(1.0, self.canvas.current_zoom())
-            if not self.canvas.is_zoomed() or zoom <= self._base_scale() * 1.02:
-                self.worker.cancel(slot)
-                self._asked.pop(slot, None)
-                return
-            z = zoom
-            x0, y0, x1, y1 = self.canvas.visible_rect()
-            W, H = max(1, int(round(geo.out_w * z))), max(1, int(round(geo.out_h * z)))
-        else:
-            z = self._base_scale()
-        key = json.dumps([edits, variant, z, geo.out_w, geo.out_h], sort_keys=True)
-        previous = self._asked.get(slot)
-        if detail:
-            need = (math.floor(x0 * W), math.floor(y0 * H), math.ceil(x1 * W), math.ceil(y1 * H))
-            if previous and previous[0] == key:
-                have = previous[1]
-                if have[0] <= need[0] and have[1] <= need[1] and have[2] >= need[2] and have[3] >= need[3]:
-                    return
-            mx, my = int((need[2] - need[0]) * 0.15) + 8, int((need[3] - need[1]) * 0.15) + 8
-            have = (max(0, need[0] - mx), max(0, need[1] - my), min(W, need[2] + mx), min(H, need[3] + my))
-            rect = (have[0], have[1], have[2] - have[0], have[3] - have[1])
-        else:
-            have = None
-            if previous and previous[0] == key:
-                return
+        want = self.canvas.wanted(slot, edits, geo, variant, self._asked.get(slot))
+        if want is DROP:
+            self.worker.cancel(slot)
+            self._asked.pop(slot, None)
+            return
+        if want is None:
+            return
+        key, have, z, rect = want
         self._asked[slot] = (key, have)
         self._serial += 1
         meta = {"file": self._file, "z": z, "x": rect[0] if rect else 0, "y": rect[1] if rect else 0,
@@ -982,7 +1090,8 @@ class EditorView(QWidget):
                 self.show_loupe_at_corner(self.mode.pinned)
 
     def set_before(self, on):
-        on = bool(on) and self.picture is not None and (self.mode is None or self.mode.name == "wb")
+        on = (bool(on) and self.picture is not None and self.compare.path is None
+              and (self.mode is None or self.mode.name == "wb"))
         self.act_before.setChecked(on)
         set_on(self.status.before_button, on)
         if on == self.canvas.split:
@@ -1237,6 +1346,7 @@ class EditorView(QWidget):
         if self.exporter is not None:
             self.exporter.wait()
         self.metadata.clear()
+        self.compare.stop()
         self.worker.stop()
 
     # ================================================================ what the screen says
@@ -1255,6 +1365,7 @@ class EditorView(QWidget):
     def _update_status(self):
         s = self.status
         self.title_changed.emit(self.title())
+        self.show_compare_info()
         if self.picture is None or self.history is None:
             s.file.setText(self.shown_name() if self.path else "")
             for label in (s.size, s.zoom, s.warning):
@@ -1308,7 +1419,8 @@ class EditorView(QWidget):
         self.act_undo.setEnabled(ready and not busy_mode and self.history.can_undo())
         self.act_redo.setEnabled(ready and not busy_mode and self.history.can_redo())
         self.status.fit_button.setEnabled(ready)
-        self.status.before_button.setEnabled(ready)
+        self.act_before.setEnabled(ready and self.compare.path is None)
+        self.status.before_button.setEnabled(ready and self.compare.path is None)
         if ready:
             self.tools.update_from()
             self.refresh()
@@ -1327,4 +1439,7 @@ class EditorView(QWidget):
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.mode.name != "wb":
                 self.finish_mode(True)
                 return
+        elif event.key() == Qt.Key.Key_Escape and self.compare.path is not None:
+            self.close_compare()
+            return
         super().keyPressEvent(event)
