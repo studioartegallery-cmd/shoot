@@ -1,4 +1,4 @@
-# 2.2
+# 2.4
 """The live image widget (spec 6.6, 6.7; Phase 2, 4, 6).
 
 Paints the frame itself, scaled to fit, aspect ratio kept, centred on grey. It scales by the size of the frame it
@@ -21,15 +21,22 @@ focus). The AF marker is drawn only for a camera that is told the AF point (app/
 
 Rev 2.2: zoom levels. Only the part of the frame given by ViewControl.shown_rect() is painted, and the level is written
 in the bottom right corner (not at Fit), with the focus distance left of it.
+
+Rev 2.3: the light sensor (app/lightsensor.py). set_sensor() puts its five boxes on the picture; each is dragged with
+the mouse (a press inside a box does not reach the gestures). They are read from every frame of the whole picture and
+the reading goes out with sensor_read; sensor_moved says a box was let go. A double-click on the middle box switches it
+off (drawn faint and dashed) or on again, also reported with sensor_moved.
 """
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from app import geometry as g
 from app.gestures import Gestures
-from app.ui import theme
+from app.lightsensor import MIDDLE
+from app.ui import sensor_view, theme
+from app.ui.right_sidebar import qimage_rgb
 
 MARKER_GAP = 4.0            # pixels: the marker is a cross with an empty middle
 MARKER_ARM = 13.0
@@ -37,6 +44,9 @@ HANDLE_SIZE = 9.0
 
 
 class LiveImageWidget(QWidget):
+    sensor_read = Signal(object, str)       # lightsensor.Reading or None, and why there is none ("", "zoom", "wait")
+    sensor_moved = Signal()                 # a sensor box was let go after a drag, or the middle one switched
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._image = None          # QImage of the newest frame
@@ -46,6 +56,8 @@ class LiveImageWidget(QWidget):
         self._distance = ""
         self._view = None           # app.viewctl.ViewControl
         self.gestures = None
+        self._sensor = None         # app.lightsensor.LightSensor while the light sensor is on
+        self._drag = None           # (box number, du, dv) while a sensor box is dragged
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(320, 213)
         self.setAutoFillBackground(False)
@@ -63,10 +75,15 @@ class LiveImageWidget(QWidget):
         if image is None or image.isNull():
             return
         self._image = image
+        self._read_sensor()
         self.update()
 
     def clear(self):
         self._image = None
+        self._drag = None
+        if self._sensor is not None:
+            self._sensor.reset()
+            self.sensor_read.emit(None, "wait")
         self.update()
 
     def set_dimmed(self, dimmed):
@@ -90,6 +107,36 @@ class LiveImageWidget(QWidget):
         if text != self._distance:
             self._distance = text
             self.update()
+
+    def set_sensor(self, sensor):
+        """Put the light sensor's boxes on the picture, or take them away (None)."""
+        self._sensor, self._drag = sensor, None
+        if sensor is not None:
+            sensor.reset()
+            if self._image is None:
+                self.sensor_read.emit(None, "wait")
+            else:
+                self._read_sensor()
+        self.update()
+
+    def _read_sensor(self, only=None):
+        if self._sensor is None or self._image is None:
+            return
+        if self.shown_kind() != "fit":              # the camera's magnified picture does not hold all the boxes
+            self._sensor.reset()
+            self.sensor_read.emit(None, "zoom")
+            return
+        image = self._image
+        reading = self._sensor.feed(lambda x, y, w, h: qimage_rgb(image.copy(x, y, w, h)),
+                                    image.width(), image.height(), only)
+        self.sensor_read.emit(reading, "" if reading is not None else "wait")
+
+    def _aspect(self):
+        return self._image.width() / self._image.height()
+
+    def frame(self):
+        """The newest frame (a QImage), or None."""
+        return self._image
 
     def has_frame(self):
         return self._image is not None
@@ -151,19 +198,64 @@ class LiveImageWidget(QWidget):
 
     # ---- the mouse
 
+    def _grab_sensor(self, x, y):
+        """Start dragging the sensor box under the pixel (x, y). False when there is none."""
+        if self._sensor is None or self._dimmed or self.shown_kind() != "fit":
+            return False
+        full = self.to_full(x, y)
+        if full is None:
+            return False
+        i = self._sensor.hit(full[0], full[1], self._aspect())
+        if i is None:
+            return False
+        u, v = self._sensor.positions[i]
+        self._drag = (i, u - full[0], v - full[1])
+        return True
+
+    def _drag_sensor(self, x, y):
+        full = self.to_full(x, y, clamp=True)
+        if full is None or self._sensor is None:
+            return
+        i, du, dv = self._drag
+        self._sensor.move(i, full[0] + du, full[1] + dv, self._aspect())
+        self._read_sensor(only=i)
+        self.update()
+
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._grab_sensor(event.position().x(), event.position().y()):
+            super().mousePressEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.gestures is not None:
             ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
             self.gestures.press(event.position().x(), event.position().y(), ctrl)
             self.update()
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._grab_sensor(event.position().x(), event.position().y()):
+            i, self._drag = self._drag[0], None
+            if i == MIDDLE:
+                self._sensor.toggle_middle()
+                self._read_sensor()
+                self.sensor_moved.emit()
+                self.update()
+                return
+        super().mouseDoubleClickEvent(event)            # anywhere else: an ordinary press, as before
+
     def mouseMoveEvent(self, event):
+        if self._drag is not None:
+            self._drag_sensor(event.position().x(), event.position().y())
+            return
         if self.gestures is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.gestures.move(event.position().x(), event.position().y())
             self.update()
 
     def mouseReleaseEvent(self, event):
+        if self._drag is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_sensor(event.position().x(), event.position().y())
+            self._drag = None
+            self.sensor_moved.emit()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.gestures is not None:
             self.gestures.release(event.position().x(), event.position().y())
             self.update()
@@ -191,6 +283,7 @@ class LiveImageWidget(QWidget):
             painter.fillRect(rect, QColor(0, 0, 0, 140))
         else:
             self._paint_marks(painter, rect)
+            self._paint_sensor(painter, rect)
             self._paint_corner(painter, rect)
         if self._overlay:
             metrics = painter.fontMetrics()
@@ -245,6 +338,10 @@ class LiveImageWidget(QWidget):
             x, y = self.to_widget(*view.af)
             self._stroke(painter, lambda: self._cross(painter, x, y))
         painter.restore()
+
+    def _paint_sensor(self, painter, rect):
+        if self._sensor is not None and self.shown_kind() == "fit":
+            sensor_view.paint(painter, rect, self._sensor, self._aspect(), self.to_widget)
 
     @staticmethod
     def _stroke(painter, draw):

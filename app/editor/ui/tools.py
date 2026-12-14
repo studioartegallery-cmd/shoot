@@ -1,4 +1,4 @@
-# 1.2
+# 1.3
 """The tools of the right sidebar (spec chapter 6), in the order of the specification. The panel reads the editor's
 working edits and calls back into the editor; it holds no state of its own about the photo."""
 
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QColorDialog, QLabel, QVBoxLayout, QWidget
 from app.editor import card, geometry, params, units
 from app.editor.ui.panels import set_on
 from app.editor.ui.widgets import Combo, NumberBox, Section, ValueSlider, button, check, dim_label, row
-from app.ui import theme
+from app.ui import sensor_view, theme
 
 RATIOS = (("free", "Free"), ("original", "Original"), ("1:1", "1 : 1"), ("4:5", "4 : 5"), ("3:2", "3 : 2"),
           ("2:3", "2 : 3"), ("16:9", "16 : 9"))
@@ -90,6 +90,8 @@ class ToolsPanel(QWidget):
             slider.committed.connect(lambda value, k=key, t=label: self._tone_done(k, t))
             self.tone.body.addWidget(slider)
         v.addWidget(self.tone)
+        v.addWidget(heading("Measure"))
+        v.addWidget(self._build_sensor())
         v.addStretch(1)
 
     # ---------------------------------------------------------- lens
@@ -494,6 +496,19 @@ class ToolsPanel(QWidget):
     def _tone_done(self, key, label):
         self.editor.commit(key, None)
 
+    # ---------------------------------------------------------- light sensor
+
+    def _build_sensor(self):
+        s = self.sensor_section = Section("Light sensor")
+        self.sensor_button = button("Show boxes", "Five boxes on the photo that compare the light on a white surface, "
+                                                    "read from the RAW.\nDouble-click box 5 to switch it off or on.")
+        self.sensor_button.clicked.connect(lambda: self.editor.set_sensor_on(not self.editor.sensor_on))
+        s.body.addWidget(self.sensor_button)
+        self.sensor_readout = sensor_view.Readout()
+        self.sensor_readout.setVisible(False)
+        s.body.addWidget(self.sensor_readout)
+        return s
+
     # ---------------------------------------------------------- showing the edits
 
     def update_from(self):
@@ -511,6 +526,7 @@ class ToolsPanel(QWidget):
                              (self.wb_section, "wb"), (self.tone, None)):
             section.hold(own is not None and mode == own)
             section.setEnabled(mode is None or mode == own or (mode == "wb" and own is None))
+        self.sensor_section.setEnabled(mode is None and not ed.picture.developed)
         ed.histogram.graph.setEnabled(mode in (None, "wb"))     # it drags two of the tone values
         self.perspective_button.setVisible(mode != "perspective")
         self.perspective_box.setVisible(mode == "perspective")

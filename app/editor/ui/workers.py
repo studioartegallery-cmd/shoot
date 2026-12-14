@@ -1,4 +1,4 @@
-# 1.2
+# 1.3
 """The background threads of the editor (spec 5.5: the window never freezes).
 
 RenderThread owns the renderer: it opens files and renders the newest request of every slot (older ones are dropped, so
@@ -19,7 +19,7 @@ from app.editor import accel, card, colour, decode, export, lens, pipeline, side
 log = logging.getLogger("shoot.editor")
 
 # the order in which waiting requests are served
-SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick", "card")
+SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick", "card", "sensor")
 
 
 class Opened:
@@ -42,6 +42,7 @@ class RenderThread(QThread):
     picked = Signal(object)                 # (temperature, tint) or None
     failed = Signal(str)                    # a render went wrong
     card_done = Signal(object)              # the fit of a colour card: {"file", "token", "result" or "error"}
+    sensor_done = Signal(object)            # the light sensor: {"file", "values", "bright", "dark"}
 
     def __init__(self, parent=None, backend=None):
         super().__init__(parent)
@@ -173,6 +174,10 @@ class RenderThread(QThread):
                     log.exception("card calibration failed")
                     answer["error"] = f"The card could not be measured: {e}"
                 self.card_done.emit(answer)
+                return
+            if slot == "sensor":
+                values, bright, dark = r.measure_boxes(job["edits"], job["boxes"])
+                self.sensor_done.emit({"file": job["file"], "values": values, "bright": bright, "dark": dark})
                 return
             t0 = time.perf_counter()
             pixels = r.render(job["edits"], job["variant"], job["z"], job.get("rect"), colour.SRGB, 8,

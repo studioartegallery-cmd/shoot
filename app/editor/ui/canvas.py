@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The image area of the editor (spec 4.1, 4.6, 4.7): the picture on neutral dark grey, zoom with the wheel up to 200 %,
 panning, the frame, the checkerboard where there is no picture, the Before / After split and the loupe.
 
@@ -8,7 +8,8 @@ Coordinates
   widget   Qt's logical pixels
 
 What is drawn are "layers" rendered by the worker: a small one of the whole picture and, when zoomed in, a sharp one of
-the visible part. A tool mode (perspective, crop, white-balance picker) may draw on top and take the mouse and keys."""
+the visible part. A tool mode (perspective, crop, white-balance picker) may draw on top and take the mouse and keys;
+without one, the light sensor (app/editor/ui/sensor.py) may draw its boxes and take the drags on them."""
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
@@ -73,6 +74,7 @@ class Canvas(QWidget):
         self.split = False
         self.split_at = 0.5                 # fraction of the widget width
         self.mode = None
+        self.sensor = None                  # SensorOverlay while the light sensor is on
         self.loupe = None                   # (QImage or None, widget position, size, guide lines, fixed box or None)
         self.message = ""
         self._drag = None
@@ -243,6 +245,8 @@ class Canvas(QWidget):
             p.save()
             self.mode.paint(p, self)
             p.restore()
+        elif self.sensor is not None:
+            self.sensor.paint(p, self)
         if self.loupe is not None:
             self._paint_loupe(p)
         if self.message:
@@ -343,9 +347,19 @@ class Canvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self.mode is not None and self.mode.press(self, pos):
             self._drag = ("mode",)
             return
+        if (event.button() == Qt.MouseButton.LeftButton and self.mode is None and self.sensor is not None
+                and self.sensor.press(self, pos)):
+            self._drag = ("sensor",)
+            return
         if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton) and self.zoom is not None:
             self._drag = ("pan", pos, QPointF(self.center))
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseDoubleClickEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self.has_picture and self.mode is None
+                and self.sensor is not None and self.sensor.double(self, event.position())):
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):
         if not self.has_picture:
@@ -356,6 +370,8 @@ class Canvas(QWidget):
                 self.setCursor(Qt.CursorShape.SplitHCursor)
             elif self.mode is not None:
                 self.mode.hover(self, pos)
+            elif self.sensor is not None and self.sensor.over(self, pos):
+                pass
             else:
                 self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom is not None
                                else Qt.CursorShape.ArrowCursor)
@@ -364,6 +380,9 @@ class Canvas(QWidget):
             self.update()
         elif self._drag[0] == "mode":
             self.mode.move(self, pos)
+        elif self._drag[0] == "sensor":
+            if self.sensor is not None:
+                self.sensor.move(self, pos)
         else:
             _, start, center = self._drag
             k = self.current_zoom() / self.dpr()
@@ -374,6 +393,8 @@ class Canvas(QWidget):
         drag, self._drag = self._drag, None
         if drag and drag[0] == "mode" and self.mode is not None:
             self.mode.release(self, event.position())
+        elif drag and drag[0] == "sensor" and self.sensor is not None:
+            self.sensor.release(self, event.position())
         elif drag and drag[0] == "pan":
             self.unsetCursor()
 

@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The fixed processing order (spec 5.3) and what can be kept between two renders (spec 5.5, 5.6). No Qt.
 
 A Renderer turns (edits, variant, scale, rectangle) into pixels. Preview, zoomed view and export all go through the
@@ -18,11 +18,14 @@ from collections import OrderedDict
 
 import numpy as np
 
+from app import lightsensor
 from app.editor import accel, card, colour, geometry, lens, params
 
 CLARITY_LONG = 1536
 TILE_ROWS = 1024
 GEOMETRY_KEEP = 8
+SENSOR_LONG = 3000          # the light sensor reads the picture at this size at most
+SENSOR_DARK = 1.0 / 16      # green below this part of clipping: the shot is too dark to compare (4 stops under)
 
 
 def _key(*parts):
@@ -231,6 +234,26 @@ class Renderer:
         temp, tint = self.picture.wb.from_mul(mul)
         return float(temp), float(max(-200.0, min(200.0, tint)))
 
+
+    def measure_boxes(self, edits, boxes):
+        """The light sensor on the RAW: boxes as (u0, v0, u1, v1) fractions of the finished picture without frame.
+        Returns (values, too bright, too dark): the median of the green channel in linear light, after lens correction
+        and before any exposure or tone edit."""
+        geo = self.geometry(edits, "final")
+        z = min(1.0, SENSOR_LONG / max(geo.out_w, geo.out_h))
+        W, H = scaled_dims(geo, z)
+        dark_below = SENSOR_DARK * self.picture.raw.clip
+        values, bright, dark = [], [], []
+        for u0, v0, u1, v1 in boxes:
+            w, h = max(3, min(W, int(round((u1 - u0) * W)))), max(3, min(H, int(round((v1 - v0) * H))))
+            x, y = max(0, min(W - w, int(round(u0 * W)))), max(0, min(H - h, int(round(v0 * H))))
+            a = self.backend.array(self._warp(edits, geo, z, (x, y, w, h), keep=False))
+            inside = a[..., 3] >= 0
+            green = a[..., 1][inside]
+            values.append(float(np.median(green)) if green.size else 0.0)
+            bright.append(bool(green.size and (a[..., 3][inside] > 0.5).mean() >= lightsensor.CLIP_SHARE))
+            dark.append(values[-1] < dark_below)
+        return values, bright, dark
 
     def measure_card(self, edits, points, name):
         """Fit a profile to the card whose corner patches are at `points` (fractions of the picture as shown with

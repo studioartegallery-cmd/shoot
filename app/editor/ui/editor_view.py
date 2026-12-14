@@ -22,6 +22,7 @@ from app.editor import card, export, geometry, history, params, recent, sidecar,
 from app.editor.ui import dialogs
 from app.editor.ui.canvas import Canvas, Layer, qimage_of
 from app.editor.ui.card_mode import CardMode
+from app.editor.ui.sensor import ADVICE, SensorOverlay
 from app.editor.ui.crop import CropMode, PickerMode
 from app.editor.ui.guides import PerspectiveMode
 from app.editor.ui.metadata import MetadataPanel
@@ -100,6 +101,7 @@ class EditorView(QWidget):
         self.worker.histogram_ready.connect(self._histogram_ready)
         self.worker.picked.connect(self._picked)
         self.worker.card_done.connect(self._card_done)
+        self.worker.sensor_done.connect(self._sensor_done)
         self.worker.failed.connect(self.message)
         self.worker.start()
         self.exporter = None
@@ -129,6 +131,7 @@ class EditorView(QWidget):
         self._shown = {}                    # slot -> serial of the layer on the screen
         self._exported = []
         self._loupe_at = None
+        self._sensor_asked = None           # what the light sensor was last asked to read
         self.frame_pixels = 1
 
     # ================================================================ building
@@ -212,6 +215,10 @@ class EditorView(QWidget):
 
         self._build_sections()
 
+        self.sensor = SensorOverlay(Path(self.settings.path or SETTINGS_PATH).parent / "editor_light_sensor.json",
+                                    self._sensor_changed, self._sensor_released)
+        self.sensor_on = False
+
         self.status = StatusBar()
         self.status.fit_button.clicked.connect(self.canvas.fit)
         self.status.before_button.clicked.connect(lambda: self.set_before(not self.canvas.split))
@@ -223,7 +230,7 @@ class EditorView(QWidget):
         tools = self.tools
         self.sections = {s.title: s for s in (*self.left_sections.values(), tools.lens_section, tools.rotate_section,
                                               tools.perspective_section, tools.crop_section, tools.scale_section,
-                                              tools.frame_section, tools.card_section, tools.wb_section, tools.tone,
+                                              tools.frame_section, tools.card_section, tools.wb_section, tools.tone, tools.sensor_section,
                                               self.histogram_section)}
         try:
             opened = set(json.loads(self.sections_path().read_text()))
@@ -238,6 +245,8 @@ class EditorView(QWidget):
         return Path(self.settings.path or SETTINGS_PATH).parent / "editor_sections.json"
 
     def _section_toggled(self, section):
+        if section is self.tools.sensor_section and not section.is_open and self.sensor_on:
+            self.set_sensor_on(False)                   # a closed box leaves nothing on the photo
         self._share_left()
         try:
             path = self.sections_path()
@@ -417,6 +426,8 @@ class EditorView(QWidget):
         self.canvas.split = False
         self.canvas.message = ""
         self.canvas.clear()
+        self.sensor.sensor.reset()
+        self._show_sensor()
         self.navigator.set_image(None)
         self.metadata.clear()
         self.histogram.set_data(None)
@@ -586,6 +597,67 @@ class EditorView(QWidget):
             self.apply("lens", "Lens profile", lambda e: e["lens"].update(profile=profile, on=True))
 
     # ================================================================ tool modes
+
+    # ---- the light sensor
+
+    def set_sensor_on(self, on):
+        self.sensor_on = bool(on)
+        self.canvas.sensor = self.sensor if self.sensor_on else None
+        set_on(self.tools.sensor_button, self.sensor_on)
+        self.tools.sensor_readout.setVisible(self.sensor_on)
+        self.sensor.sensor.reset()
+        self._sensor_asked = None
+        self._show_sensor()
+        self._ask_sensor()
+        self.canvas.update()
+
+    def _ask_sensor(self):
+        """Have the boxes read again when they, or what they lie on, have changed."""
+        if not self.sensor_on or self.picture is None or self.work is None or self.mode is not None:
+            return
+        if self.picture.developed:
+            self._show_sensor()
+            return
+        sensor, geo = self.sensor.sensor, self.geometry("final")
+        aspect = geo.out_w / geo.out_h
+        boxes = [sensor.box(i, aspect) for i in range(len(sensor.positions))]
+        e = self.work
+        key = json.dumps([self._file, boxes, e["lens"], e["rotation"], e["perspective"], e["crop"], e["scale"]],
+                         sort_keys=True)
+        if key == self._sensor_asked:
+            return
+        self._sensor_asked = key
+        self.worker.request("sensor", {"edits": copy.deepcopy(e), "boxes": boxes, "file": self._file,
+                                       "ppi": self.settings.default_ppi})
+
+    def _sensor_changed(self):
+        self._ask_sensor()
+        self._show_sensor()
+
+    def _sensor_released(self):
+        self.sensor.save()
+
+    def _sensor_done(self, answer):
+        if not self.sensor_on or answer["file"] != self._file or self.picture is None:
+            return
+        self.sensor.sensor.set_values(answer["values"], answer["bright"], answer["dark"])
+        self._show_sensor()
+        self.canvas.update()
+
+    def _show_sensor(self):
+        if not self.sensor_on:
+            return
+        waiting, extra = "Reading the RAW...", ""
+        if self.picture is None:
+            waiting = "No photo open"
+        elif self.picture.developed:
+            waiting = "Only for RAW files"
+        else:
+            lens = self.work["lens"]
+            has_profile = self.picture.lens_info(lens).lens is not None
+            if not (lens["on"] and lens["vignetting"] and has_profile):
+                extra = "Lens vignetting is not corrected: the corners read darker than the light is."
+        self.tools.sensor_readout.put(self.sensor.sensor.reading, waiting, advice=ADVICE, extra=extra)
 
     # ---- colour card (spec 6.11)
 
@@ -808,6 +880,7 @@ class EditorView(QWidget):
         self._ask("base", self.work, geo, variant)
         self._ask("detail", self.work, geo, variant)
         self._ask_around(geo)
+        self._ask_sensor()
         if self.canvas.split:
             before = params.without_tone(self.work)
             self._ask("before_base", before, geo, variant)

@@ -1,4 +1,4 @@
-# 4.2
+# 4.4
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -54,6 +54,12 @@ without a new frame costs almost nothing; decoding and painting a frame about 2 
 Rev 4.0 (the editor): the window shows either Shoot or the editor
 (app/editor/ui/editor_view.py). While the editor is shown: live view is off, Shoot's shortcuts are off, shots from the
 camera are saved but not opened anywhere, and messages wait. File > Open and Open recent in Shoot's menu bar.
+
+Rev 4.3: the light sensor. The sidebar's button puts the boxes of app/lightsensor.py on the live image; the widget reads
+them, the sidebar shows the result, and where the boxes were left goes into the settings file.
+
+Rev 4.4: "Calibrate" under the sensor takes six shots of the white in the boxes (app/sensorcal.py) and keeps the
+camera's tone curve for this model and picture style. While it runs the control box waits (control.locked).
 """
 
 import logging
@@ -63,7 +69,7 @@ import time
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QVBoxLayout,
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from datetime import datetime
@@ -73,6 +79,7 @@ from app import geometry as geo
 from app.analysis import FocusMeter
 from app import cameras
 from app.editor import sidecar, recent
+from app import lightsensor, sensorcal
 from app.camera import SHORT_RETRIES, CameraClient, CameraError, CameraTimeout
 from app.camstate import CameraState, StateSync
 from app.capture import SaveError, ShotSaver
@@ -80,6 +87,7 @@ from app.control import ControlLogic
 from app.errors import explain, explain_event
 from app.focusdistance import distance_label
 from app.handoff import HandOff
+from app.lightsensor import LightSensor
 from app.settings import load as load_settings
 from app.settings import save as save_settings
 from app.shotinfo import count_shots, read_shot, recall_shot, remember_shot
@@ -88,7 +96,7 @@ from app.ui.control_box import ControlBox
 from app.ui.live_view import LiveImageWidget
 from app.ui.meter_bar import FocusMeterBar
 from app.ui.panels import CameraNotFoundPanel
-from app.ui.right_sidebar import RightSidebar
+from app.ui.right_sidebar import RightSidebar, qimage_rgb
 from app.ui.session_dialog import SessionNotice
 from app.ui.settings_dialog import SettingsDialog
 from app.ui.sidebar import SettingsSidebar
@@ -232,6 +240,16 @@ class MainWindow(QMainWindow):
 
         self.live_view = LiveImageWidget()
         self.live_view.set_view(self.view)
+        self.sensor = LightSensor(self.settings.light_sensor_boxes, middle_on=self.settings.light_sensor_middle)
+        self.right_panel.sensor_toggled.connect(
+            lambda on: self.live_view.set_sensor(self.sensor if on else None))
+        self.live_view.sensor_read.connect(self.right_panel.show_sensor)
+        self.live_view.sensor_moved.connect(self._save_sensor)
+        self.right_panel.calibrate_requested.connect(self._on_calibrate)
+        self.calibrator = None
+        self.curves = sensorcal.CurveStore(None if self.settings.path is None
+                                           else Path(self.settings.path).with_name("sensor_curves.json"))
+        self._curve_key = None                           # (model, picture style) of the curve the sensor uses
         self.not_found = CameraNotFoundPanel()
         self.not_found.retry.connect(self._on_retry)
         self.stack = QStackedWidget()
@@ -402,6 +420,7 @@ class MainWindow(QMainWindow):
 
     def _on_cam_changed(self, names, source):
         self.left_panel.refresh(self.cam)
+        self._use_sensor_curve()
         self._update_status_labels()
 
     def _update_status_labels(self):
@@ -428,7 +447,10 @@ class MainWindow(QMainWindow):
 
     def _update_live_overlay(self):
         lv = self.live_view
-        lv.set_overlay("Capturing..." if self.control.capturing() else "")
+        if self.calibrator is not None:
+            lv.set_overlay(self.calibrator.progress_text())
+        else:
+            lv.set_overlay("Capturing..." if self.control.capturing() else "")
         off = self.state == CONNECTED and not self.client.session.get("live_view", True)
         if off != self._live_off_shown:
             self._live_off_shown = off
@@ -539,6 +561,113 @@ class MainWindow(QMainWindow):
             self._on_control_message(problem, "warning")
         else:
             self._on_control_message("Settings saved", "info")
+
+    def _save_sensor(self):
+        """Remember where the light sensor's boxes were left, and whether the middle one is on."""
+        self.settings.light_sensor_boxes = [list(p) for p in self.sensor.positions]
+        self.settings.light_sensor_middle = self.sensor.middle_on
+        problem = save_settings(self.settings)
+        if problem:
+            self._on_control_message(problem, "warning")
+
+    # ---- the tone curve of the light sensor
+
+    def _use_sensor_curve(self, again=False):
+        """The sensor reads with the curve of the connected camera and its picture style."""
+        model, style = self.client.model, self.cam.values.get("picturestyle")
+        if not model or not style:
+            return
+        if (model, style) == self._curve_key and not again:
+            return
+        self._curve_key = (model, style)
+        entry = self.curves.get(model, style)
+        name = f"{sensorcal.camera_name(model)}, {style}"
+        self.sensor.set_curve(entry["stops"] if entry else None)
+        if entry:
+            text, warn = f"Calibrated: {name} ({entry.get('date', '')})", False
+        elif (model, style) == sensorcal.BUILT_IN:
+            text, warn = f"Built-in curve: {name}", False
+        else:
+            text, warn = f"Not calibrated for {name}: the readings are approximate", True
+        self.right_panel.set_curve_text(text, warn)
+
+    def _ask_calibrate(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Calibrate the light sensor")
+        box.setText("Shoot will take six shots at different shutter speeds, then put your shutter speed back. "
+                    "The shots are not kept.")
+        box.setInformativeText("First put every box on something white. Turn Auto Lighting Optimizer off, and do not "
+                               "move the camera, the lights or the white until it has finished.")
+        go = box.addButton("Calibrate", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _on_calibrate(self):
+        if self.calibrator is not None:
+            self.calibrator.cancel()
+            return
+        why = self._why_not_calibrate()
+        if why:
+            self._on_control_message(why, "warning")
+            return
+        if not self._ask_calibrate() or self._why_not_calibrate():
+            return
+        sensor, image = self.sensor, self.live_view.frame()
+        aspect = image.width() / image.height()
+        on = [i for i in range(len(sensor.positions)) if sensor.middle_on or i != lightsensor.MIDDLE]
+        top = 0.0
+        for i in on:                                     # the brightest colour of the white now
+            x, y, w, h = sensor.pixels(i, image.width(), image.height())
+            top = max(top, float(np.median(qimage_rgb(image.copy(x, y, w, h)).reshape(-1, 3), axis=0).max()))
+        try:
+            shutters = sensorcal.shutter_choices(self.cam, top, sensor.curve)
+        except sensorcal.CalibrationError as e:
+            self._on_control_message(str(e), "warning")
+            return
+        self.calibrator = sensorcal.Calibrator(self.client, self.cam, [sensor.box(i, aspect) for i in on], shutters,
+                                               Path.home() / ".cache" / "shoot" / "calibration")
+        self.calibrator.on_progress = lambda text: self._on_control_message(text, "info")
+        self.control.locked = "Calibrating the light sensor, please wait"
+        self.right_panel.set_calibrating(True)
+        log.info("calibration: shutter speeds %s", ", ".join(shutters))
+        self._refresh_control()
+
+    def _why_not_calibrate(self):
+        if self.state != CONNECTED or not self.control.idle() or not self.control.live_on():
+            return "Calibration needs the camera connected, live view on and nothing else running."
+        if self.sensor.reading is None or self.live_view.frame() is None:
+            return "Calibration needs the boxes on the live image (zoomed out)."
+        return sensorcal.why_not(self.cam)
+
+    def _tick_calibration(self):
+        cal = self.calibrator
+        if cal is None:
+            return
+        if self.state != CONNECTED:
+            cal.abort("The calibration was stopped: check the camera's shutter speed.")
+        else:
+            cal.tick()
+        if not cal.done:
+            self.live_view.set_overlay(cal.progress_text())
+            return
+        self.calibrator = None
+        self.control.locked = ""
+        self.right_panel.set_calibrating(False)
+        self.live_view.set_overlay("")
+        if cal.error:
+            self._on_control_message(cal.error, "warning")
+        else:
+            stops, residual = cal.result
+            model, style = self.client.model, self.cam.values.get("picturestyle")
+            problem = self.curves.put(model, style, stops, residual)
+            if problem:
+                self._on_control_message(problem, "warning")
+            else:
+                self._use_sensor_curve(again=True)
+                self._on_control_message(f"Calibrated for {sensorcal.camera_name(model)}, {style}", "info")
+            log.info("calibration: %s, residual %.4f stop", stops, residual)
+        self._refresh_control()
 
     # ---- the folder the photos go to
 
@@ -717,6 +846,8 @@ class MainWindow(QMainWindow):
         self.editor.open_file(path)
 
     def _enter_editor(self):
+        if self.calibrator is not None:
+            self.calibrator.cancel("Calibration cancelled: the editor was opened.")
         self.editing = True
         self.handoff.paused = True
         self._live_before_editor = bool(self.client.session.get("live_view", True))
@@ -884,6 +1015,7 @@ class MainWindow(QMainWindow):
         self._check_connect_reply()
         self.sync.tick()
         self.control.tick()
+        self._tick_calibration()
         self.view.tick()
         self.handoff.tick()
         if self._side:
@@ -948,6 +1080,8 @@ class MainWindow(QMainWindow):
         if self.editor is not None:
             self.editor.shutdown()
         log.info("closing")
+        if self.calibrator is not None:
+            self.calibrator.abort("closed", restore=True)
         t0 = time.monotonic()
         if self.state == CONNECTED:
             remind_camera_off()

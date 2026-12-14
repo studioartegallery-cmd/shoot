@@ -7,7 +7,8 @@
 
 Tethered shooting for Canon cameras on Linux: see the camera's live picture on your computer, set the exposure, focus,
 take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB. Shoot also
-has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG and WebP files.
+has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG and WebP files, and a
+[light sensor](#light-sensor) that helps you place your lamps evenly.
 
 **I made Shoot for my own two cameras and have tried it only on those. Use it at your own risk. There is no warranty and
 no promise of support.**
@@ -52,16 +53,21 @@ its own memory only until the computer has saved it. This also applies to photos
 
 ## Install (Fedora)
 
+The [installation guide](INSTALL.md) goes through this step by step, with help for when something goes wrong.
+
 1. Install what has to come from the system:
 
    ```sh
-   sudo dnf install gcc make pkgconf-pkg-config curl xz python3-devel python3-pyside6 python3-numpy \
+   sudo dnf install git gcc make pkgconf-pkg-config curl xz python3-devel python3-pyside6 python3-numpy \
                     libusb1-devel libtool-ltdl-devel libexif-devel perl-Image-ExifTool lensfun-devel
    ```
 
-2. Download this project, open a terminal in its folder and run:
+2. Download Shoot and run its installer:
 
    ```sh
+   mkdir -p ~/Applications && cd ~/Applications
+   git clone https://github.com/studioartegallery-cmd/shoot.git
+   cd shoot
    ./install.sh
    ```
 
@@ -139,6 +145,30 @@ For any other editor, or one installed another way, choose "Custom command".
 - The ART Flatpak can only read files inside your home folder.
 - Bringing darktable's window to the front works on KDE only.
 
+## Light sensor
+
+For even light on a flat, pale surface: a painting on a white ground, a print with a white border, a sheet of paper.
+Press **Light sensor** under the last shot. Five small boxes appear on the live picture. Drag each one onto something
+white; double-click the middle box (5) to switch it off when there is nothing white under it.
+
+- Each box shows how much more or less light it gets than the average, in **stops**, while you move your lamps.
+- **Brightest to darkest** turns green at 0.15 stop or less: even enough.
+- A box that reads **too bright** or **too dark** does not count. Change the aperture or the shutter speed.
+- It needs **continuous light** (flash is not in the live picture), a picture that is zoomed out, and Auto Lighting
+  Optimizer **off** in the camera.
+- A lens darkens the corners a little. Boxes equally far from the middle of the picture are affected alike.
+
+**Calibrate.** The live picture is bent by the camera's tone curve. The curve for the R5 Mark II with the picture style
+Standard is built in. For another camera or picture style the sensor says its readings are approximate until you
+calibrate it: put the boxes on something white, set the camera to **M** with a fixed ISO, press **Calibrate** and leave
+everything still. Shoot takes six shots, which it does not keep, puts your shutter speed back and remembers the result
+for that camera and picture style. Calibration has been tried on the R5 Mark II only.
+
+**In the editor** the same five boxes read a photo from its RAW data, which is the more exact check: open **Light
+sensor** in the right sidebar and press **Show boxes**.
+
+What a stop is, and how to work with them, is in [Stops and exposure](EXPOSURE.md).
+
 ## Shoot's editor
 
 Press **Edit** under the last shot, or use **File > Open** (Ctrl + O) for any RAW, JPEG, PNG, WebP or `.sht` file. The
@@ -151,6 +181,7 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
   its four corner patches. Save the result under a name and pick it for every photo taken in the same light. So far
   only the ColorChecker has been tried with a real card.
 - **Histogram:** drag it sideways to change the picture.
+- **Light sensor:** how evenly the light fell on a RAW photo, see [Light sensor](#light-sensor).
 - **Export:** JPEG or PNG (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
 - **Metadata:** what the file says about the photo, in the left sidebar.
 

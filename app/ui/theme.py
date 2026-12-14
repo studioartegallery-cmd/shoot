@@ -25,6 +25,7 @@ BUTTON_HOVER = "#464646"
 BUTTON_DISABLED_TEXT = "#6a6a6a"
 OVERLAY_LIGHT = "#e6e6e6"       # AF marker, focus box and handles: light grey with a dark edge
 OVERLAY_DARK = "#141414"
+SENSOR_OK = "#64c878"         # the light sensor when the light is even
 METER_TRACK = "#3a3a3a"         # the focus meter bar
 METER_FILL = "#b4b4b4"
 METER_PEAK = "#f0f0f0"
@@ -156,6 +157,9 @@ QFrame#panel QPushButton#histBtn {{
     padding: 2px 4px;
     min-height: 22px;
     font-size: 14px;
+}}
+QFrame#panel QPushButton#histBtn[big="true"] {{
+    min-height: 34px;
 }}
 QLabel#selLabel {{
     color: {TEXT_DIM};

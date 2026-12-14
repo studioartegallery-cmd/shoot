@@ -1,4 +1,4 @@
-# 1.8
+# 1.9
 """The behaviour of the control box (spec 6.3, 6.5, 7.1, 11.3; Phase 4). No Qt: can be used and tested from a terminal
 with a fake client.
 
@@ -115,6 +115,7 @@ class ControlLogic:
         self.on_change = None       # fn()             what the control box shows may have changed
         self.on_file = None         # fn(path)         a photo was saved
         self.on_reset_failed = None  # fn(text)
+        self.locked = ""            # why everything waits ("" = it does not): the light sensor is being calibrated
         self.busy = None            # {"kind": "capture" | "af", "cid", "sent", "limit", "path", "shot", "af", "extra"}
         self.last_file = None
         self.dropped_focus = 0      # focus presses dropped because one was already waiting (for the tests)
@@ -156,7 +157,7 @@ class ControlLogic:
         return bool(c.connected and self.cam.loaded and not self.cam.stale and not c.resetting)
 
     def idle(self):
-        return self.usable() and self.busy is None
+        return self.usable() and self.busy is None and not self.locked
 
     def live_on(self):
         return bool(self.client.live_view_on)
@@ -177,7 +178,7 @@ class ControlLogic:
         return self.idle() and self._view_cmd is None
 
     def can_toggle_af_mf(self):
-        return self.usable()
+        return self.usable() and not self.locked
 
     def why_not_shoot(self):
         """A short text for a SHOOT press that cannot run, or None when it is ignored without a word."""
@@ -185,6 +186,8 @@ class ControlLogic:
             return "Resetting, please wait"
         if not self.usable():
             return "The camera is not connected"
+        if self.locked:
+            return self.locked
         if self.busy is not None:
             return None
         if not self.live_on():

@@ -151,7 +151,9 @@ ROWS = CAMERA_ROWS + METADATA_ROWS
 ROW_BY_KEY = {r.key: r for r in ROWS}
 
 # every setting the state keeps
-WATCHED = {r.setting for r in ROWS if r.setting} | {"autoexposuremodedial", BATTERY_SETTING, BATTERY_FALLBACK}
+# picturestyle is not shown: the light sensor's tone curve depends on it (app/sensorcal.py)
+WATCHED = ({r.setting for r in ROWS if r.setting}
+           | {"autoexposuremodedial", "picturestyle", BATTERY_SETTING, BATTERY_FALLBACK})
 
 
 # ---------------------------------------------------------------- the state

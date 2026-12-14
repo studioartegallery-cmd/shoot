@@ -1,4 +1,4 @@
-# 3.0
+# 3.1
 """Shoot settings (spec 5.7, chapter 10; Phase 5 reading, Phase 8 dialog and saving). No Qt.
 
 The file is ~/.config/shoot/settings.json (JSON, one object):
@@ -26,6 +26,9 @@ Unknown keys are ignored when reading and kept when saving.
 
 Rev 3.0: the settings of the editor (editor spec chapter 9), all in the same file; see EDITOR_DEFAULTS. A missing value
 takes its default silently, a wrong one with a line in the log. "tuning" holds overrides of app/editor/tuning.py.
+
+Rev 3.1: "light_sensor_boxes", where the five boxes of the light sensor were left (app/lightsensor.py); [] for their
+first places; "light_sensor_middle", false while the middle box is switched off.
 """
 
 import json
@@ -35,7 +38,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from app import naming
+from app import lightsensor, naming
 
 log = logging.getLogger("shoot.settings")
 
@@ -135,6 +138,8 @@ class Settings:
         for key, default in EDITOR_DEFAULTS.items():
             setattr(self, key, list(default) if isinstance(default, list) else default)
         self.tuning = {}
+        self.light_sensor_boxes = []
+        self.light_sensor_middle = True
         self.path = path
         self.problems = []              # texts of every value that fell back to its default
 
@@ -176,6 +181,8 @@ class Settings:
         for key in EDITOR_DEFAULTS:
             value = getattr(self, key)
             data[key] = list(value) if isinstance(value, list) else value
+        data["light_sensor_boxes"] = [list(p) for p in self.light_sensor_boxes]
+        data["light_sensor_middle"] = self.light_sensor_middle
         return data
 
     def update_from(self, other):
@@ -192,6 +199,8 @@ class Settings:
             value = getattr(other, key)
             setattr(self, key, list(value) if isinstance(value, list) else value)
         self.tuning = dict(other.tuning)
+        self.light_sensor_boxes = [list(p) for p in other.light_sensor_boxes]
+        self.light_sensor_middle = other.light_sensor_middle
 
     def copy(self):
         s = Settings(path=self.path)
@@ -322,6 +331,17 @@ def load(path=SETTINGS_PATH):
                 s.problems.append(text)
             else:
                 setattr(s, key, value)
+    value = data.get("light_sensor_boxes", [])
+    if value != []:
+        positions = lightsensor.valid_positions(value)
+        if positions is None:
+            text = "setting 'light_sensor_boxes' cannot be used, the boxes are in their first places"
+            log.warning("settings: %s", text)
+            s.problems.append(text)
+        else:
+            s.light_sensor_boxes = positions
+    if isinstance(data.get("light_sensor_middle"), bool):
+        s.light_sensor_middle = data["light_sensor_middle"]
     if isinstance(data.get("tuning"), dict):
         s.tuning = dict(data["tuning"])
     return s

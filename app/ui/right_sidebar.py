@@ -1,4 +1,4 @@
-# 1.4
+# 1.7
 """The right sidebar (spec 6.8, 6.4, Phase 7): the histogram and the last shot.
 
 Histogram
@@ -15,6 +15,12 @@ Last shot
 
 Rev 1.4: the button "Edit" next to "Open" (signal edit_requested): the last shot in Shoot's own editor.
 
+Rev 1.5: the button "Light sensor" next to "Edit" (signal sensor_toggled) and, while it is on, the readings of its five
+boxes (show_sensor), laid out like the boxes' first places. It does not need a last shot.
+
+Rev 1.7: under the sensor's readings, which tone curve they use (set_curve_text) and the button "Calibrate" (signal
+calibrate_requested; "Cancel" while it runs, set_calibrating).
+
 No camera, no files and no settings are touched here: the window feeds frames (feed_live), saved shots (show_saved) and
 the day count (set_shots_today), and reacts to the signals open_requested and folder_requested.
 """
@@ -26,16 +32,19 @@ from datetime import datetime
 import numpy as np
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QImageReader, QPixmap, QTransform
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpacerItem,
+                               QVBoxLayout, QWidget)
 
 from app.analysis import histogram_of
-from app.ui import theme
+from app.ui import sensor_view, theme
 from app.ui.histogram_view import HistogramView
 
 log = logging.getLogger("shoot.ui")
 
 LIVE_INTERVAL = 0.1             # seconds between two histograms of the live image
 THUMB_SIZE = QSize(318, 212)    # 3 : 2, fits the 340 px sidebar
+THUMB_SENSOR = QSize(252, 168)  # smaller while the light sensor is on: its readings need the height
+GAP = 16                        # between the sidebar's groups; gives way when the window is too low for it
 PREVIEW_MAX = 1620              # a larger JPEG (the camera's own JPEG file) is decoded at this width
 ROTATE = {3: 180, 6: 90, 8: 270}    # EXIF orientation -> clockwise degrees (the preview inside a CR3 is unrotated)
 
@@ -79,6 +88,8 @@ class RightSidebar(QFrame):
     open_requested = Signal(object)         # Path of the photo to open in the editor
     folder_requested = Signal(object)       # Path of the folder to show
     edit_requested = Signal(object)         # Path of the photo for Shoot's own editor
+    sensor_toggled = Signal(bool)           # the light sensor was switched on or off
+    calibrate_requested = Signal()          # "Calibrate" (or "Cancel") under the sensor's readings
 
     def __init__(self, parent=None, clock=time.monotonic):
         super().__init__(parent)
@@ -93,6 +104,8 @@ class RightSidebar(QFrame):
         self._buttons = {}
         self._values = {}
         self._names = {}
+        self._sensor_on = False
+        self._sensor = (None, "wait")       # the last (Reading, note) of the light sensor
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 8)
@@ -115,6 +128,7 @@ class RightSidebar(QFrame):
         layout.addWidget(self._value_row("highlights", "Highlights clipped"))
         layout.addWidget(self._value_row("shadows", "Shadows clipped"))
 
+        layout.addSpacerItem(self._gap())
         layout.addWidget(self._title("Last shot"))
         shot = QWidget()
         shot.setObjectName("row")
@@ -125,6 +139,7 @@ class RightSidebar(QFrame):
         self.thumb.setObjectName("thumb")
         self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb.setFixedSize(THUMB_SIZE)
+        self._preview = None                # the last shot's picture, for both sizes of the thumbnail
         self.thumb.setStyleSheet(f"background-color: {theme.IMAGE_BACKGROUND}; color: {theme.TEXT_DIM};")
         self.thumb.clicked.connect(self._open)
         s.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -136,8 +151,9 @@ class RightSidebar(QFrame):
         self.exposure_label.setObjectName("rowName")
         s.addWidget(self.name_label)
         s.addWidget(self.exposure_label)
-        row = QHBoxLayout()
-        row.setSpacing(4)
+        s.addSpacerItem(self._gap())
+        grid = QGridLayout()                    # two rows of two, filling the sidebar
+        grid.setSpacing(4)
         self.open_button = QPushButton("Open")
         self.open_button.setObjectName("histBtn")
         self.open_button.setToolTip("Open the last shot in the editor")
@@ -146,15 +162,27 @@ class RightSidebar(QFrame):
         self.edit_button.setObjectName("histBtn")
         self.edit_button.setToolTip("Edit the last shot here")
         self.edit_button.clicked.connect(self._edit)
+        self.sensor_button = QPushButton("Light sensor")
+        self.sensor_button.setObjectName("histBtn")
+        self.sensor_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.sensor_button.setToolTip("Five boxes on the live image that compare the light on a white canvas.\n"
+                                      "Double-click box 5 to switch it off or on.")
+        self.sensor_button.clicked.connect(lambda: self.set_sensor_on(not self._sensor_on))
         self.folder_button = QPushButton("Show folder")
         self.folder_button.setObjectName("histBtn")
         self.folder_button.setToolTip("Show the folder of the last shot")
         self.folder_button.clicked.connect(self._folder)
-        row.addWidget(self.open_button)
-        row.addWidget(self.edit_button)
-        row.addWidget(self.folder_button)
-        s.addLayout(row)
+        for i, b in enumerate((self.open_button, self.edit_button, self.sensor_button, self.folder_button)):
+            b.setProperty("big", True)
+            grid.addWidget(b, i // 2, i % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        s.addLayout(grid)
         layout.addWidget(shot)
+        layout.addSpacerItem(self._gap())
+        layout.addWidget(self._sensor_box())    # it opens under its button and pushes "Shots today" down
+        self._sensor_gap = self._gap(0)         # under the open panel; nothing while it is closed
+        layout.addSpacerItem(self._sensor_gap)
         layout.addWidget(self._value_row("today", "Shots today"))
         layout.addStretch(1)
 
@@ -168,10 +196,43 @@ class RightSidebar(QFrame):
     # ---- building
 
     @staticmethod
+    def _gap(height=GAP):
+        return QSpacerItem(0, height, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Maximum)
+
+    @staticmethod
     def _title(text):
         label = QLabel(text)
         label.setObjectName("sectionTitle")
         return label
+
+    def _sensor_box(self):
+        """The light sensor's readings, hidden while it is off."""
+        self.sensor_panel = QWidget()
+        self.sensor_panel.setObjectName("row")
+        v = QVBoxLayout(self.sensor_panel)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        v.addWidget(self._title("Light sensor (stops)"))
+        self.readout = sensor_view.Readout()
+        self.sensor_values, self.sensor_spread, self.sensor_note = (self.readout.values, self.readout.spread,
+                                                                    self.readout.note)
+        v.addWidget(self.readout)
+        self.curve_label = QLabel("")
+        self.curve_label.setObjectName("rowName")
+        self.curve_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.curve_label.setWordWrap(True)
+        v.addWidget(self.curve_label)
+        self.calibrate_button = QPushButton("Calibrate")
+        self.calibrate_button.setObjectName("histBtn")
+        self.calibrate_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.calibrate_button.setToolTip("Measure this camera's tone curve with the boxes on something white")
+        self.calibrate_button.clicked.connect(self.calibrate_requested.emit)
+        line = QHBoxLayout()
+        line.setContentsMargins(8, 2, 8, 0)
+        line.addWidget(self.calibrate_button)
+        v.addLayout(line)
+        self.sensor_panel.setVisible(False)
+        return self.sensor_panel
 
     def _button_row(self, *items):
         row = QHBoxLayout()
@@ -244,6 +305,7 @@ class RightSidebar(QFrame):
         if active != self._live_active:
             self._live_active = active
             self._show_histogram()
+            self._show_sensor()
 
     def feed_live(self, image):
         """A new live frame (QImage). Measured at most every LIVE_INTERVAL seconds, and only while the live graph is shown."""
@@ -276,6 +338,50 @@ class RightSidebar(QFrame):
             self._set_value("highlights", f"{data.highlights:.1f} %", warn=data.highlights_warn and not stale, dim=stale)
             self._set_value("shadows", f"{data.shadows:.1f} %", warn=data.shadows_warn and not stale, dim=stale)
 
+    # ---- the light sensor
+
+    @property
+    def sensor_on(self):
+        return self._sensor_on
+
+    def set_sensor_on(self, on):
+        if on == self._sensor_on:
+            return
+        self._sensor_on = on
+        self._sensor = (None, "wait")
+        b = self.sensor_button
+        b.setProperty("on", on)
+        b.style().unpolish(b)
+        b.style().polish(b)
+        self.thumb.setFixedSize(THUMB_SENSOR if on else THUMB_SIZE)
+        self._draw_thumb()
+        self.sensor_panel.setVisible(on)
+        self._sensor_gap.changeSize(0, GAP if on else 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Maximum)
+        self.layout().invalidate()
+        self._show_sensor()
+        self.sensor_toggled.emit(on)
+
+    def set_curve_text(self, text, warn=False):
+        self.curve_label.setText(text)
+        self.curve_label.setStyleSheet(f"color: {theme.WARNING};" if warn else "")
+
+    def set_calibrating(self, on):
+        self.calibrate_button.setText("Cancel calibration" if on else "Calibrate")
+        self.sensor_button.setEnabled(not on)
+
+    def show_sensor(self, reading, note=""):
+        """reading: a lightsensor.Reading, or None; note then says why: "zoom" or "wait"."""
+        self._sensor = (reading, note)
+        self._show_sensor()
+
+    def _show_sensor(self):
+        if not self._sensor_on:
+            return
+        reading, note = self._sensor
+        stale = "" if self._live_active else "Live view is not running"
+        waiting = "Zoom out to read the sensor" if note == "zoom" else stale or "Waiting for the live image..."
+        self.readout.put(reading, waiting, stale)
+
     # ---- the last shot
 
     def show_saved(self, saved, info, shots_today=None):
@@ -291,6 +397,7 @@ class RightSidebar(QFrame):
         self.exposure_label.setText(f"{time_text}   {line}" if line else time_text)
         self._show_last_shot_buttons(True)
         image = decode_preview(info.jpeg, info.orientation) if info.jpeg else None
+        self._preview = None if image is None else QPixmap.fromImage(image)
         if image is None:
             self.thumb.setPixmap(QPixmap())
             self.thumb.setText("No preview in the file")
@@ -298,12 +405,16 @@ class RightSidebar(QFrame):
             log.warning("last shot: no preview for %s", main.name)
         else:
             self.thumb.setText("")
-            self.thumb.setPixmap(QPixmap.fromImage(image).scaled(
-                THUMB_SIZE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            self._draw_thumb()
             self._last = histogram_of(qimage_rgb(image))
         if shots_today is not None:
             self.set_shots_today(shots_today)
         self._show_histogram()
+
+    def _draw_thumb(self):
+        if self._preview is not None:
+            self.thumb.setPixmap(self._preview.scaled(self.thumb.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                      Qt.TransformationMode.SmoothTransformation))
 
     def set_count_label(self, text):
         self._names["today"].setText(text)
