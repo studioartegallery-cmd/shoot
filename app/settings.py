@@ -1,4 +1,4 @@
-# 3.1
+# 3.2
 """Shoot settings (spec 5.7, chapter 10; Phase 5 reading, Phase 8 dialog and saving). No Qt.
 
 The file is ~/.config/shoot/settings.json (JSON, one object):
@@ -65,7 +65,7 @@ EDITOR_DEFAULTS = {
     "frame_on": True,
     "frame_width_mm": 20.0,
     "frame_color": "#ffffff",
-    "export_format": "jpeg",             # jpeg, png8, png16
+    "export_format": "jpeg",             # jpeg, png8, png16, tiff8, tiff16
     "jpeg_quality": 95,
     "export_space": "srgb",              # srgb, adobe
     "export_folder": "",                 # empty: an "export" folder next to the RAW
@@ -77,7 +77,7 @@ EDITOR_DEFAULTS = {
     "instagram_background": "#303030",
 }
 _CHOICES = {"length_unit": ("mm", "cm", "in", "px"), "resolution_unit": ("ppi", "ppcm"),
-            "export_format": ("jpeg", "png8", "png16"), "export_space": ("srgb", "adobe")}
+            "export_format": ("jpeg", "png8", "png16", "tiff8", "tiff16"), "export_space": ("srgb", "adobe")}
 _RANGES = {"default_ppi": (1.0, 20000.0), "frame_width_mm": (0.0, 1000.0), "jpeg_quality": (1, 100)}
 
 

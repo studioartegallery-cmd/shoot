@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """The film strip under the picture: the photos in the folder of the one being edited. A click shows a photo beside it
 (compare), a double click edits it. The thumbnails are the camera's own previews, so they do not show the edits; a dot
 marks a photo that has an edit file."""
@@ -7,12 +7,13 @@ import logging
 import re
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import QFileSystemWatcher, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle,
                                QStyledItemDelegate)
 
-from app.editor import shots, sidecar
+from app.editor import decode, shots, sidecar
 from app.shotinfo import read_shot
 from app.ui import theme
 from app.ui.right_sidebar import decode_preview
@@ -41,8 +42,27 @@ def short_name(name):
     return match.group(1) if match else stem
 
 
+def tiff_thumbnail(path):
+    """A TIFF has no preview to take and Qt cannot always read one: the picture itself, every n-th pixel."""
+    try:
+        a, _, orientation = decode._pixels(Path(path))
+    except Exception as e:                              # a broken or unusual file: an empty cell
+        log.warning("film strip: %s: %s", Path(path).name, e)
+        return None
+    a = decode._turned(a, orientation)
+    step = max(1, max(a.shape[:2]) // (THUMB.width() * 4))
+    a = a[::step, ::step, :3]
+    a = np.ascontiguousarray(a >> 8 if a.dtype == np.uint16 else a, np.uint8)
+    h, w = a.shape[:2]
+    return QImage(a.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+
+
 def thumbnail(path):
     """The camera's preview (or the picture itself) as a small QImage, None when there is none."""
+    if Path(path).suffix.lower() in (".tif", ".tiff"):
+        image = tiff_thumbnail(path)
+        return None if image is None else image.scaled(THUMB * 2, Qt.AspectRatioMode.KeepAspectRatio,
+                                                       Qt.TransformationMode.SmoothTransformation)
     try:
         if Path(path).suffix.lower() in (".png", ".webp"):
             jpeg, orientation = Path(path).read_bytes(), 1

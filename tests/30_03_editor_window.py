@@ -578,6 +578,21 @@ def main():
     ed.back_button.click()
     check("... which goes back", not win.editing)
 
+    print("\n== boxes when the editor is opened again")
+    win.open_in_editor_view(b)
+    pump(lambda: ed.history is not None, timeout=30)
+    idle(ed)
+    for name in ("Crop", "Histogram", "History"):
+        ed.sections[name].set_open(True)
+    win.leave_editor()
+    win.open_in_editor_view(b)
+    pump(lambda: ed.history is not None, timeout=30)
+    idle(ed)
+    still = [n for n, s in ed.sections.items() if s.is_open and n not in ed.left_sections]
+    check("every box on the right is closed, the left ones stay as they were",
+          not still and ed.sections["History"].is_open, f"open on the right: {still}")
+    win.leave_editor()
+
     print("\n== export from the window")
     win.open_in_editor_view(b)
     pump(lambda: ed.history is not None, timeout=30)

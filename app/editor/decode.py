@@ -1,11 +1,11 @@
-# 1.1
-"""Decoding and metadata (spec 5.1): RAW files, and JPEG, PNG and WebP. No Qt.
+# 1.2
+"""Decoding and metadata (spec 5.1): RAW files, and JPEG, PNG, WebP and TIFF. No Qt.
 
 LibRaw (rawpy) demosaics once, with the camera's own white balance, no colour conversion, no brightening and no
 clipping of the channels above green ("unclipped" highlights). The result stays camera RGB; the pipeline does white
 balance and colour. The camera's orientation is applied later, when the data are moved to the processor that renders.
 
-A JPEG, PNG or WebP is a finished picture ("developed"): its values are turned back into linear light in the colours of
+A JPEG, PNG, WebP or TIFF is a finished picture ("developed"): its values are turned back into linear light in the colours of
 its own profile and handed to the same pipeline, which then leaves out the base look, so that without edits it comes out
 as it went in. Transparent parts become white."""
 
@@ -45,7 +45,7 @@ class RawData:
     clip       fraction of full scale where the camera's readings stop being reliable
     cam_xyz    the camera's colour matrix (XYZ -> camera)
     meta       exiftool's values
-    developed  a finished picture (JPEG, PNG, WebP): no highlight handling, no base look"""
+    developed  a finished picture (JPEG, PNG, WebP, TIFF): no highlight handling, no base look"""
 
     def __init__(self, path, rgb, crop, flip, mul, norm, clip, cam_xyz, meta, developed=False):
         self.path, self.rgb, self.crop, self.flip = Path(path), rgb, crop, flip
@@ -82,7 +82,7 @@ def finish_metadata(proc):
 
 
 def load(path, demosaic="DHT"):
-    """Decode a RAW file, a JPEG, a PNG or a WebP. Raises DecodeError with a sentence for the user."""
+    """Decode a RAW file, a JPEG, a PNG, a WebP or a TIFF. Raises DecodeError with a sentence for the user."""
     path = Path(path)
     t0 = time.perf_counter()
     if not path.is_file():
@@ -136,7 +136,7 @@ def load(path, demosaic="DHT"):
     return RawData(path, rgb, (cx, cy, cw, ch), flip, mul, norm, clip, cam_xyz, meta)
 
 
-# ---------------------------------------------------------------- JPEG, PNG, WebP
+# ---------------------------------------------------------------- JPEG, PNG, WebP, TIFF
 
 def _trc(data):
     """A tone curve of an ICC profile ("curv" or "para") as a function from encoded to linear values, both 0..1."""
@@ -200,6 +200,25 @@ def _turned(a, orientation):
     return a
 
 
+def _deep_tiff(path, tags):
+    """A 16 bit grey or RGB TIFF as (h, w, 3 or 4) uint16, as stored (Pillow would cut it to 8 bit)."""
+    import imagecodecs
+    a = imagecodecs.tiff_decode(path.read_bytes())
+    if a.ndim == 2:
+        a = a[..., None]
+    elif tags.get(284, 1) == 2:                         # the colours stored one after the other
+        a = np.moveaxis(a, 0, -1)
+    colours = 1 if tags.get(262) == 1 else 3
+    alpha = a[..., colours:colours + 1]
+    kind = int(np.atleast_1d(tags.get(338, 0))[0]) if alpha.shape[2] else 0     # 1 multiplied in, 2 separate, 0 neither
+    rgb = a[..., :colours]
+    if colours == 1:
+        rgb = rgb.repeat(3, 2)
+    if kind == 1:                                       # the colours carry the transparency already: over white
+        rgb = np.clip(rgb.astype(np.int32) + 65535 - alpha, 0, 65535).astype(np.uint16)
+    return np.dstack([rgb, alpha]) if kind == 2 else np.ascontiguousarray(rgb)
+
+
 def _pixels(path):
     """(h, w, 3 or 4) uint8 or uint16 RGB(A) as stored, the ICC profile or None, the EXIF orientation."""
     from PIL import Image, ImageCms
@@ -218,9 +237,13 @@ def _pixels(path):
             elif a.shape[2] == 2:
                 a, icc = np.dstack([a[..., :1].repeat(3, 2), a[..., 1:]]), None
             return a, icc, orientation
-        img.load()
+        tags = img.tag_v2 if img.format == "TIFF" else {}
+        if max(np.atleast_1d(tags.get(258, 8))) == 16 and tags.get(262) in (1, 2):         # grey or RGB
+            a = _deep_tiff(path, tags)
+            return a, icc if tags.get(262) == 2 else None, img.getexif().get(274, 1)
+        img.load()                                                   # Pillow turns a TIFF upright here itself
         orientation = img.getexif().get(274, 1)
-        alpha = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
+        alpha = img.mode in ("RGBA", "RGBa", "LA", "PA") or "transparency" in img.info
         if img.mode == "CMYK" and icc:
             img = ImageCms.profileToProfile(img, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
                                             ImageCms.createProfile("sRGB"), outputMode="RGB")

@@ -19,13 +19,14 @@ Shoot has been used only with the Canon EOS R5 Mark II and EOS R50. What has bee
 8. [Histogram and last shot](#8-histogram-and-last-shot)
 9. [Light sensor](#9-light-sensor)
 10. [The editor](#10-the-editor)
-11. [Geometry: lens, perspective, crop, size, frame](#11-geometry-lens-perspective-crop-size-frame)
-12. [Colour and tone](#12-colour-and-tone)
-13. [Saving and exporting](#13-saving-and-exporting)
-14. [Comparing two photos](#14-comparing-two-photos)
-15. [Settings](#15-settings)
-16. [When something goes wrong](#16-when-something-goes-wrong)
-17. [All keys and mouse actions](#17-all-keys-and-mouse-actions)
+11. [Check: rotation, lens and light](#11-check-rotation-lens-and-light)
+12. [Geometry: perspective, crop, size, frame](#12-geometry-perspective-crop-size-frame)
+13. [Colour and tone](#13-colour-and-tone)
+14. [Saving and exporting](#14-saving-and-exporting)
+15. [Comparing two photos](#15-comparing-two-photos)
+16. [Settings](#16-settings)
+17. [When something goes wrong](#17-when-something-goes-wrong)
+18. [All keys and mouse actions](#18-all-keys-and-mouse-actions)
 
 ---
 
@@ -37,7 +38,7 @@ Set the camera up once:
 |---|---|---|
 | Lens switch, or focus mode in the camera menu | **AF** | Also when you focus by hand from Shoot |
 | **Continuous AF** (R5 Mark II) or **Preview AF** (R50) | **Off** | Otherwise the focus buttons seem to do nothing |
-| Image quality | **RAW** | For RAW + JPEG, see [Settings](#15-settings) |
+| Image quality | **RAW** | For RAW + JPEG, see [Settings](#16-settings) |
 | Camera menu on the camera's screen | Closed | An open menu pauses the live picture |
 
 Close any other program that may be holding the camera: a file manager showing it, darktable's import or tethering,
@@ -193,7 +194,7 @@ folder. **Default** goes back. Shoot remembers it and names it each time it star
 is not plugged in, photos go to the default folder until it is back.
 
 Files are named like `20261215_143012_0007.CR3`: date, time and a counter. You can change the pattern in
-[Settings](#15-settings).
+[Settings](#16-settings).
 
 If the folder cannot be written, the photo is saved in `~/.local/share/shoot/rescue` and the status line says so.
 
@@ -256,11 +257,11 @@ built in. For another camera or picture style Shoot says the readings are approx
 Shoot takes six shots, which it does not keep, puts your shutter speed back and remembers the result for that camera
 and picture style. Calibration has been tried on the R5 Mark II only.
 
-For a more exact check, use the light sensor in the [editor](#12-colour-and-tone), which reads the RAW data.
+For a more exact check, use the light sensor in the [editor](#11-check-rotation-lens-and-light), which reads the RAW data.
 
 ## 10. The editor
 
-Press **Edit** under the last shot, or use **File > Open** (Ctrl + O). The editor opens RAW, JPEG, PNG, WebP and
+Press **Edit** under the last shot, or use **File > Open** (Ctrl + O). The editor opens RAW, JPEG, PNG, WebP, TIFF and
 `.sht` files. **Your photo is never changed**: the edits are kept beside it in a small `.sht` file, and **Export**
 writes a new picture.
 
@@ -276,7 +277,7 @@ While the editor is open, live view is off. Photos taken with the camera's butto
 | Right | The tools, the **Histogram** and **Reset all** |
 | Bottom | File name and whether it is saved, size, zoom, **Fit**, **Before / after** |
 
-Each box opens and closes with a click on its title. The editor remembers which are open.
+Each box opens and closes with a click on its title. Every time you open the editor, the boxes on the right are all\nclosed; those on the left stay as you left them.
 
 ### Looking at the photo
 
@@ -297,10 +298,14 @@ The history is saved in the `.sht` file.
 
 Drag the slider, or type a value and press Enter. **Double-click** the slider or its name to set it back.
 
-## 11. Geometry: lens, perspective, crop, size, frame
+## 11. Check: rotation, lens and light
 
-While **Perspective**, **Crop** or calibrating a colour card is open, the other tools wait. **OK** (Enter) keeps the
-change, **Cancel** (Esc) throws it away.
+The tools on the right are in the order one usually works: **Check**, **Geometry**, then **Tone**. It is only an order:
+use any tool at any time, and leave out what you do not need.
+
+### Rotate
+
+**Rotate left** and **Rotate right** turn the photo by 90°.
 
 ### Lens correction
 
@@ -308,9 +313,18 @@ Corrects distortion, vignetting (dark corners) and colour fringes, for the lens 
 another profile. The two **amount** sliders make the correction weaker or stronger. A lens with no profile has one
 slider, **Manual distortion**.
 
-### Rotate
+### Light sensor (RAW only)
 
-**Rotate left** and **Rotate right** turn the photo by 90°.
+The same five boxes as in the shooting window, read from the RAW data. Open **Light sensor** and press
+**Show boxes**. Keep lens correction with **Vignetting** on, or the corners read darker than the light is.
+
+Check the light **before cropping**, while the white margin or border is still in the picture. The boxes cannot
+go onto the frame.
+
+## 12. Geometry: perspective, crop, size, frame
+
+While **Perspective**, **Crop** or calibrating a colour card is open, the other tools wait. **OK** (Enter) keeps the
+change, **Cancel** (Esc) throws it away.
 
 ### Perspective
 
@@ -361,7 +375,28 @@ Sets the size of the exported picture, in the unit chosen in Settings.
 
 A border around the picture. Switch it **On**, set its **Width** and **Colour**.
 
-## 12. Colour and tone
+## 13. Colour and tone
+
+### Colour card (RAW only)
+
+A profile made from a photo of a colour card gives true colour to every photo taken in the same light. Shoot knows the
+**ColorChecker 24** and the **SpyderCheckr 24**; only the ColorChecker has been tried with a real card.
+
+1. Photograph the card under your lights, evenly lit and without glare.
+2. Open that photo, open **Colour card**, choose the card type and press **Calibrate…**.
+3. Click the centres of the four corner patches, going round the card. You can drag the points; Backspace removes the
+   last one.
+4. Read the report, press **Apply** and give the profile a name.
+5. For every other photo from that session, pick the profile from the list.
+
+| On the card | Meaning |
+|---|---|
+| One line across a patch | A visible colour difference |
+| Two lines | A large difference |
+| A filled patch | Too bright: take the card photo again with less exposure |
+
+A profile works only for photos from the same camera. If shutter, aperture or ISO differ from the card photo, Shoot
+corrects the exposure and tells you.
 
 ### White balance
 
@@ -388,33 +423,7 @@ You can drag the editor's histogram sideways.
 
 The wheel moves in small steps, a double click sets zero, Ctrl drags finely.
 
-### Colour card (RAW only)
-
-A profile made from a photo of a colour card gives true colour to every photo taken in the same light. Shoot knows the
-**ColorChecker 24** and the **SpyderCheckr 24**; only the ColorChecker has been tried with a real card.
-
-1. Photograph the card under your lights, evenly lit and without glare.
-2. Open that photo, open **Colour card**, choose the card type and press **Calibrate…**.
-3. Click the centres of the four corner patches, going round the card. You can drag the points; Backspace removes the
-   last one.
-4. Read the report, press **Apply** and give the profile a name.
-5. For every other photo from that session, pick the profile from the list.
-
-| On the card | Meaning |
-|---|---|
-| One line across a patch | A visible colour difference |
-| Two lines | A large difference |
-| A filled patch | Too bright: take the card photo again with less exposure |
-
-A profile works only for photos from the same camera. If shutter, aperture or ISO differ from the card photo, Shoot
-corrects the exposure and tells you.
-
-### Light sensor (RAW only)
-
-The same five boxes as in the shooting window, read from the RAW data. Open **Light sensor** and press
-**Show boxes**. Keep lens correction with **Vignetting** on, or the corners read darker than the light is.
-
-## 13. Saving and exporting
+## 14. Saving and exporting
 
 ### Saving the edits
 
@@ -429,16 +438,20 @@ Open **Export** on the left, choose, and press **Export** (Ctrl + E). Exporting 
 
 | Choice | Options |
 |---|---|
-| **Format** | JPEG, PNG 8 bit, PNG 16 bit |
+| **Format** | JPEG, PNG 8 bit, PNG 16 bit, TIFF 8 bit, TIFF 16 bit |
 | **JPEG quality** | 1 to 100 |
 | **Colour space** | sRGB (for screens and most uses) or Adobe RGB (1998) |
-| **Instagram copies** | Extra copies in 9:16 and 1:1. The picture fits inside, never cropped |
+| **Instagram copies** | Extra copies in 9:16 and 1:1. The picture fits inside, never cropped. With TIFF they are JPEG |
 | **Folder** | By default an `export` folder next to the photo; in a session folder, next to the photo itself |
 
 If a file is already there, you can **Overwrite** it or **Keep both**. The date, camera, lens, exposure, artist and
 copyright are copied into the exported picture. Your choices become the start for the next photo.
 
-## 14. Comparing two photos
+**TIFF** is the usual choice for printing and archiving: nothing is lost, and print labs and editing programs read it.
+The files are not compressed, so they are large (about 300 MB in 16 bit from a 45 megapixel photo, half that in 8 bit).
+Shoot also opens TIFF files, 8 or 16 bit.
+
+## 15. Comparing two photos
 
 The strip under the picture shows the photos in the same folder. A dot marks the ones with saved edits.
 
@@ -454,7 +467,7 @@ Both appear with their own edits and their settings underneath; what differs is 
 left one. Both zoom and move together. If a detail is not in the same place on the two, zoom in and drag the **right**
 photo until it matches: they then move together like that. Double-click the right photo to undo this.
 
-## 15. Settings
+## 16. Settings
 
 Press the **gear** (Ctrl + ,), or in the editor **File > Settings…**.
 
@@ -486,7 +499,7 @@ Shoot does not install other editors. If you do not use one, choose **None** or 
 | **Format**, **JPEG quality**, **Colour space**, **Folder** | Export choices | JPEG, 95, sRGB, `export` |
 | **Instagram copies**, sizes, **Background** | The extra copies | Off, 1080 × 1920 and 1080 × 1080 |
 
-## 16. When something goes wrong
+## 17. When something goes wrong
 
 ![The panel shown when there is no camera](assets/manual/camera-not-found.jpg)
 
@@ -507,7 +520,7 @@ The log is in `~/.local/share/shoot` and the settings in `~/.config/shoot`. To r
 Shoot's GitHub page and say which camera, lens and Linux you have. Check what you attach: the log contains folder
 paths and camera details.
 
-## 17. All keys and mouse actions
+## 18. All keys and mouse actions
 
 ### Shooting window
 

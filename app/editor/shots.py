@@ -13,7 +13,7 @@ IG_RE = re.compile(r"_ig_(9x16|1x1)(_\d+)?$")
 
 def photos(folder, keep=()):
     """The photos of a folder, in the order of their names (the camera's names sort by time): every RAW, and the JPEG,
-    PNG and WebP files that are photos of their own. Left out: what the editor has exported, and the camera's JPEG next
+    PNG, WebP and TIFF files that are photos of their own. Left out: what the editor has exported, and the camera's JPEG next
     to its RAW. keep: paths that are listed in any case (the ones on the screen)."""
     folder = Path(folder)
     try:

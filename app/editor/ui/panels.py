@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The panels around the image (spec 4.3, 4.5, chapter 8): history, export, histogram and the status bar."""
 
 from PySide6.QtCore import Qt, Signal
@@ -147,7 +147,8 @@ class ExportPanel(QWidget):
         self._shown()
 
     def _shown(self):
-        self.quality_row.setVisible(self.options["format"] == "jpeg")
+        fmt = self.options["format"]                     # beside a TIFF the Instagram copies are JPEG
+        self.quality_row.setVisible(fmt == "jpeg" or (self.options["ig"] and export.copy_format(fmt) == "jpeg"))
         self.ig_9x16.setEnabled(self.options["ig"])
         self.ig_1x1.setEnabled(self.options["ig"])
         folder = self.options["folder"] or self.default_folder

@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """Export (spec chapter 8): the main file (JPEG, PNG 8 or PNG 16 in sRGB or Adobe RGB), the Instagram copies and the
 metadata. No Qt."""
 
@@ -17,8 +17,9 @@ from app.editor import colour
 
 log = logging.getLogger("shoot.editor")
 
-FORMATS = ("jpeg", "png8", "png16")
-FORMAT_NAMES = {"jpeg": "JPEG", "png8": "PNG 8 bit", "png16": "PNG 16 bit"}
+FORMATS = ("jpeg", "png8", "png16", "tiff8", "tiff16")
+FORMAT_NAMES = {"jpeg": "JPEG", "png8": "PNG 8 bit", "png16": "PNG 16 bit", "tiff8": "TIFF 8 bit",
+                "tiff16": "TIFF 16 bit"}
 JPEG_MAX_SIDE = 65000
 DEFAULT_FOLDER = "export"
 COPIED_TAGS = ["DateTimeOriginal", "CreateDate", "SubSecTimeOriginal", "OffsetTimeOriginal", "Make", "Model",
@@ -59,8 +60,13 @@ def folder_for(raw_path, options):
     return Path(raw_path).parent if options.get("beside") else Path(raw_path).parent / DEFAULT_FOLDER
 
 
+def copy_format(fmt):
+    """The format of the Instagram copies: that of the picture, but JPEG beside a TIFF (Instagram takes no TIFF)."""
+    return "jpeg" if fmt.startswith("tiff") else fmt
+
+
 def _extension(fmt):
-    return ".jpg" if fmt == "jpeg" else ".png"
+    return ".jpg" if fmt == "jpeg" else ".tif" if fmt.startswith("tiff") else ".png"
 
 
 def targets(raw_path, options, number=1, name=None):
@@ -69,8 +75,8 @@ def targets(raw_path, options, number=1, name=None):
     folder, stem = folder_for(raw_path, options), name or Path(raw_path).stem
     if number > 1:
         stem = f"{stem}_{number}"
-    ext = _extension(options["format"])
-    out = [("main", folder / (stem + ext))]
+    out = [("main", folder / (stem + _extension(options["format"])))]
+    ext = _extension(copy_format(options["format"]))
     if options["ig"]:
         if options["ig_9x16"]:
             out.append(("9x16", folder / f"{stem}_ig_9x16{ext}"))
@@ -101,6 +107,31 @@ def png_bytes(pixels, profile, ppi):
     extra = (_chunk(b"iCCP", b"ICC profile\0\0" + zlib.compress(profile))
              + _chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)))
     return data[:end_of_header] + extra + data[end_of_header:]
+
+
+def tiff_bytes(pixels, profile, ppi):
+    """RGB uint8 or uint16 (h, w, 3) as an uncompressed TIFF with the ICC profile and the resolution: the plain form
+    that programs and print labs all read."""
+    data = np.ascontiguousarray(pixels, pixels.dtype.newbyteorder("<"))
+    h, w = data.shape[:2]
+    if data.nbytes + len(profile) > 0xFFFF0000:
+        raise ExportError("A TIFF cannot be larger than 4 GB; choose a smaller size.")
+    short, long_, rational, undefined = 3, 4, 5, 7
+    n = 14                                                      # entries in the directory
+    at_bits = 8 + 2 + 12 * n + 4                                # header, directory; then what does not fit into it
+    at_x, at_y, at_icc = at_bits + 6, at_bits + 14, at_bits + 22
+    at_pixels = at_icc + len(profile) + len(profile) % 2
+    entries = [(256, long_, 1, w), (257, long_, 1, h), (258, short, 3, at_bits),
+               (259, short, 1, 1), (262, short, 1, 2),          # no compression, RGB
+               (273, long_, 1, at_pixels), (277, short, 1, 3), (278, long_, 1, h), (279, long_, 1, data.nbytes),
+               (282, rational, 1, at_x), (283, rational, 1, at_y), (284, short, 1, 1),
+               (296, short, 1, 2),                              # the resolution is per inch
+               (34675, undefined, len(profile), at_icc)]
+    per_inch = struct.pack("<II", max(1, int(round(ppi * 10000))), 10000)
+    head = b"".join([b"II*\0", struct.pack("<IH", 8, n), *(struct.pack("<HHII", *e) for e in entries),
+                     struct.pack("<I", 0), struct.pack("<3H", *[data.dtype.itemsize * 8] * 3), per_inch, per_inch,
+                     profile, b"\0" * (len(profile) % 2)])
+    return b"".join([head, data.reshape(-1).view(np.uint8)])
 
 
 def jpeg_bytes(pixels, profile, ppi, quality):
@@ -233,7 +264,7 @@ def run(renderer, edits, raw_path, options, number=1, ig_sizes=None, ig_backgrou
     geo = renderer.geometry(edits)
     frame = edits["frame"]
     space = options["space"]
-    bits = 16 if options["format"] == "png16" else 8
+    bits = 16 if options["format"] in ("png16", "tiff16") else 8
     result = Result()
     todo = targets(raw_path, options, number, name)
     copies = [t for t in todo if t[0] != "main"]
@@ -249,6 +280,8 @@ def run(renderer, edits, raw_path, options, number=1, ig_sizes=None, ig_backgrou
     profile = colour.icc_profile(space)
     if options["format"] == "jpeg":
         data = jpeg_bytes(picture, profile, geo.ppi, options["quality"])
+    elif options["format"].startswith("tiff"):
+        data = tiff_bytes(picture, profile, geo.ppi)
     else:
         data = png_bytes(picture, profile, geo.ppi)
     note = _store(path, data, raw_path, geo.ppi)
@@ -266,7 +299,7 @@ def run(renderer, edits, raw_path, options, number=1, ig_sizes=None, ig_backgrou
         srgb = colour.icc_profile(colour.SRGB)
         for i, (kind, path) in enumerate(copies):
             small = instagram_copy(finished, ig_sizes[kind], ig_background, renderer.picture.tuning)
-            data = (jpeg_bytes(small, srgb, 72, options["quality"]) if options["format"] == "jpeg"
+            data = (jpeg_bytes(small, srgb, 72, options["quality"]) if copy_format(options["format"]) == "jpeg"
                     else png_bytes(small, srgb, 72))
             note = _store(path, data, raw_path, 72)
             result.files.append(path)

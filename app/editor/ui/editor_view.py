@@ -1,4 +1,4 @@
-# 1.6
+# 1.7
 """The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
 middle (a film strip under it; a click on another photo there puts it beside this one to compare), tools and
 histogram on the right, and its own status bar.
@@ -268,6 +268,15 @@ class EditorView(QWidget):
             section.toggled.connect(lambda on, s=section: self._section_toggled(s))
         self._share_left()
 
+    def close_right_boxes(self):
+        """The editor is opened with every box of the right sidebar closed. Those of the left one stay as they were."""
+        left = set(self.left_sections.values())
+        for section in self.sections.values():
+            if section.is_open and section not in left and not section.held:
+                section.set_open(False)
+                self._section_toggled(section)
+        self.scroll.verticalScrollBar().setValue(0)
+
     def sections_path(self):
         return Path(self.settings.path or SETTINGS_PATH).parent / "editor_sections.json"
 
@@ -393,7 +402,7 @@ class EditorView(QWidget):
         return answer == "discard"
 
     def open_file(self, path):
-        """Open a photo (RAW, JPEG, PNG, WebP) or a .sht file, asking about unsaved changes first. False when the user cancelled."""
+        """Open a photo (RAW, JPEG, PNG, WebP, TIFF) or a .sht file, asking about unsaved changes first. False when the user cancelled."""
         path = Path(path).absolute()
         if not self.confirm_leave():
             return False
@@ -489,7 +498,7 @@ class EditorView(QWidget):
         s = self.settings
         if developed is None:
             developed = self.picture is not None and self.picture.developed
-        # a JPEG, PNG or WebP is a finished picture: no lens correction and no frame unless asked for
+        # a JPEG, PNG, WebP or TIFF is a finished picture: no lens correction and no frame unless asked for
         return params.defaults(s.lens_correction_on and not developed, s.frame_on and not developed,
                                s.frame_width_mm, s.frame_color)
 

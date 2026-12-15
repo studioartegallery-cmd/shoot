@@ -4,7 +4,7 @@
 # the program needs and says so in words when something is missing (in the terminal and, if notify-send exists, as a
 # desktop message, because a menu entry has no terminal), lets go of the camera if GNOME grabbed it, and starts the
 # program with the project's own Python (set up by install.sh).
-# A file may be given (RAW, JPEG, PNG, WebP or .sht); while a copy of this folder runs, the file is handed to it.
+# A file may be given (RAW, JPEG, PNG, WebP, TIFF or .sht); while a copy of this folder runs, the file is handed to it.
 here="$(dirname "$(readlink -f "$0")")"
 args=()
 for a in "$@"; do                       # relative file names are meant from where the caller stands

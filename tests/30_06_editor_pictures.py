@@ -6,6 +6,7 @@ has its own name, the export never writes over the photo. Works on drawn picture
 import io
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from PIL import Image, ImageCms                                                 
 from PIL.PngImagePlugin import PngInfo                                                      # noqa: E402
 
 from app.editor import accel, colour, decode, export, lens, params, pipeline, recent, sidecar, tuning   # noqa: E402
+from app.editor.ui import filmstrip                                                      # noqa: E402
 
 TMP = temp_folder("30_06")
 
@@ -102,6 +104,47 @@ def main():
     for name in ("grey.png", "cmyk.jpg", "palette.png"):
         out = renderer(TMP / name, backend, db).render(untouched())
         check(f"{name} opens", out.shape == (400, 600, 4))
+
+    print("\n== TIFF")
+    def jpg_like(out, want):
+        return off(out, want) <= 1
+    Image.fromarray(a).save(TMP / "d.tif")
+    Image.fromarray(a).save(TMP / "zip.tiff", compression="tiff_adobe_deflate")
+    for name in ("d.tif", "zip.tiff"):
+        out = renderer(TMP / name, backend, db).render(untouched())
+        check(f"{name}, 8 bit: the same pixels (at most {off(out, a)} of 255)", off(out, a) <= 1, str(off(out, a)))
+    for name, data in (("deep.tif", export.tiff_bytes(deep, colour.icc_profile(colour.SRGB), 300)),
+                       ("deepzip.tif", imagecodecs.tiff_encode(deep, compression="deflate", predictor=True))):
+        (TMP / name).write_bytes(data)
+        out = renderer(TMP / name, backend, db).render(untouched(), bits=16)
+        check(f"{name} keeps 16 bit (at most {off(out, deep)} of 65535)", off(out, deep) <= 200
+              and len(np.unique(out[50, :, 0])) > 500, f"{off(out, deep)} {len(np.unique(out[50, :, 0]))}")
+    for name, pixels in (("turned8.tif", a), ("turned16.tif", deep)):
+        (TMP / name).write_bytes(export.tiff_bytes(pixels, colour.icc_profile(colour.SRGB), 300))
+        subprocess.run(["exiftool", "-q", "-overwrite_original", "-Orientation#=6", str(TMP / name)], check=True)
+        out = renderer(TMP / name, backend, db).render(untouched())
+        want = np.rot90(a if pixels is a else (deep >> 8).astype(np.uint8), -1)
+        check(f"{name} with an orientation stands upright", out.shape[:2] == (600, 400) and off(out, want) <= 2,
+              f"{out.shape} {off(out, want) if out.shape[:2] == want.shape[:2] else ''}")
+    (TMP / "adobe.tif").write_bytes(export.tiff_bytes(a, colour.icc_profile(colour.ADOBE), 300))
+    out = renderer(TMP / "adobe.tif", backend, db).render(untouched(), space=colour.ADOBE)
+    check(f"a TIFF's own profile is used (at most {off(out, a)})", off(out, a) <= 2)
+    Image.fromarray(a).convert("CMYK").save(TMP / "cmyk.tif")
+    Image.fromarray(a).convert("L").save(TMP / "grey.tif")
+    (TMP / "grey16.tif").write_bytes(imagecodecs.tiff_encode(deep[..., 0]))
+    Image.fromarray(rgba, "RGBA").save(TMP / "alpha.tif")
+    for name in ("cmyk.tif", "grey.tif", "grey16.tif", "alpha.tif"):
+        out = renderer(TMP / name, backend, db).render(untouched())
+        check(f"{name} opens", out.shape == (400, 600, 4))
+    check("transparent parts of a TIFF are white",
+          (renderer(TMP / "alpha.tif", backend, db).render(untouched())[:50, :50, :3] == 255).all())
+    for name in ("d.tif", "deep.tif", "turned16.tif"):
+        image = filmstrip.thumbnail(TMP / name)
+        check(f"film strip: a picture for {name}", image is not None and not image.isNull()
+              and (image.height() > image.width()) == name.startswith("turned"),
+              "none" if image is None else f"{image.width()} x {image.height()}")
+    check("the edit file of a TIFF keeps its ending",
+          sidecar.path_for(TMP / "d.tif").name == "d.tif.sht")
 
     print("\n== the tools on a finished picture")
     r = renderer(TMP / "d.png", backend, db)

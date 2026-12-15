@@ -1,5 +1,6 @@
-# 1.3
-"""The tools of the right sidebar (spec chapter 6), in the order of the specification. The panel reads the editor's
+# 1.4
+"""The tools of the right sidebar (spec chapter 6), in the order one works (rev 1.4): check the picture and the
+light, then shape it, then colour and tone. Only the order: every tool can be used at any time. The panel reads the editor's
 working edits and calls back into the editor; it holds no state of its own about the photo."""
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -64,9 +65,11 @@ class ToolsPanel(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(4, 0, 4, 8)
         v.setSpacing(4)
+        v.addWidget(heading("Check"))
+        for build in (self._build_rotate, self._build_lens, self._build_sensor):
+            v.addWidget(build())
         v.addWidget(heading("Geometry"))
-        for build in (self._build_lens, self._build_rotate, self._build_perspective, self._build_crop,
-                      self._build_scale, self._build_frame):
+        for build in (self._build_perspective, self._build_crop, self._build_scale, self._build_frame):
             v.addWidget(build())
         v.addWidget(heading("Tone"))
         v.addWidget(self._build_card())
@@ -90,8 +93,6 @@ class ToolsPanel(QWidget):
             slider.committed.connect(lambda value, k=key, t=label: self._tone_done(k, t))
             self.tone.body.addWidget(slider)
         v.addWidget(self.tone)
-        v.addWidget(heading("Measure"))
-        v.addWidget(self._build_sensor())
         v.addStretch(1)
 
     # ---------------------------------------------------------- lens

@@ -7,7 +7,7 @@
 
 Tethered shooting for Canon cameras on Linux: see the camera's live picture on your computer, set the exposure, focus,
 take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB. Shoot also
-has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG and WebP files, and a
+has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG, WebP and TIFF files, and a
 [light sensor](#light-sensor) that helps you place your lamps evenly.
 
 **I made Shoot for my own two cameras and have tried it only on those. Use it at your own risk. There is no warranty and
@@ -177,7 +177,7 @@ What a stop is, and how to work with them, is in [Stops and exposure](EXPOSURE.m
 
 ## Shoot's editor
 
-Press **Edit** under the last shot, or use **File > Open** (Ctrl + O) for any RAW, JPEG, PNG, WebP or `.sht` file. The
+Press **Edit** under the last shot, or use **File > Open** (Ctrl + O) for any RAW, JPEG, PNG, WebP, TIFF or `.sht` file. The
 photo itself is never changed: the edits are kept beside it in a small `.sht` file, and **Export** writes a new picture.
 
 - **Geometry:** lens correction, rotate, perspective (with guides to straighten an artwork), crop, size in mm, cm,
@@ -188,7 +188,7 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
   only the ColorChecker has been tried with a real card.
 - **Histogram:** drag it sideways to change the picture.
 - **Light sensor:** how evenly the light fell on a RAW photo, see [Light sensor](#light-sensor).
-- **Export:** JPEG or PNG (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
+- **Export:** JPEG, or PNG or TIFF (8 or 16 bit), sRGB or Adobe RGB, with extra copies for Instagram if you like.
 - **Metadata:** what the file says about the photo, in the left sidebar.
 - **Film strip and compare:** put a second photo beside the one you are editing, see [below](#film-strip-and-compare).
 

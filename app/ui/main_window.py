@@ -1,4 +1,4 @@
-# 4.4
+# 4.5
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -838,7 +838,7 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(title)
 
     def open_in_editor_view(self, path):
-        """The photo (RAW, JPEG, PNG, WebP or .sht) in Shoot's own editor, from the Edit button, the menu or a second start."""
+        """The photo (RAW, JPEG, PNG, WebP, TIFF or .sht) in Shoot's own editor, from the Edit button, the menu or a second start."""
         if self.state == CLOSING or not self._make_editor():
             return
         if not self.editing:
@@ -859,6 +859,7 @@ class MainWindow(QMainWindow):
         self.open_action.setEnabled(False)
         self.menuBar().hide()
         self.statusBar().hide()
+        self.editor.close_right_boxes()
         self.pages.setCurrentWidget(self.editor)
         self.setWindowTitle(self.editor.title())
         log.info("editor shown")

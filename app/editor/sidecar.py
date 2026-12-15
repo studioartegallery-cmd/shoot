@@ -1,6 +1,6 @@
-# 1.2
+# 1.3
 """The .sht file (spec chapter 7): all edits and the history of one photo, as JSON. The photo is never touched. No Qt.
-The "raw" entry of the file names the photo, also when it is a JPEG, PNG or WebP."""
+The "raw" entry of the file names the photo, also when it is a JPEG, PNG, WebP or TIFF."""
 
 import copy
 import hashlib
@@ -18,7 +18,7 @@ log = logging.getLogger("shoot.editor")
 EXTENSION = ".sht"
 FORMAT, FORMAT_VERSION = "shoot-edit", 2      # 2: a file that uses a card profile; all others stay 1
 RAW_SUFFIXES = (".cr3", ".cr2", ".crw", ".dng", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef")
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
 
 
 class SidecarError(Exception):
@@ -26,7 +26,7 @@ class SidecarError(Exception):
 
 
 def path_for(raw_path):
-    """photo.CR3 -> photo.sht. A JPEG, PNG or WebP keeps its ending (photo.jpg.sht): a RAW of the same name may lie next
+    """photo.CR3 -> photo.sht. A JPEG, PNG, WebP or TIFF keeps its ending (photo.jpg.sht): a RAW of the same name may lie next
     to it, as with a camera that saves both."""
     path = Path(raw_path)
     if path.suffix.lower() in IMAGE_SUFFIXES:

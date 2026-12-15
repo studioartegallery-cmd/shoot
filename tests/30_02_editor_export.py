@@ -142,6 +142,20 @@ def formats(r, raw):
     check("PNG 16: true 16 bit, profile, resolution", deep.dtype == np.uint16 and deep.shape[:2] == size[::-1]
           and len(np.unique(deep[::7, ::7])) > 4000 and im.info.get("icc_profile") and round(im.info["dpi"][0]) == 300,
           f"{deep.dtype} {deep.shape} {len(np.unique(deep[::7, ::7]))}")
+    for fmt, png, kind in (("tiff8", png8, np.uint8), ("tiff16", png16, np.uint16)):
+        _, tif = run(r, e, raw, format=fmt, folder=str(TMP / fmt))
+        a = imagecodecs.tiff_decode(tif.read_bytes())
+        im = Image.open(tif)
+        t = tags(tif)
+        check(f"{export.FORMAT_NAMES[fmt]}: the PNG's pixels, profile, 300 ppi, camera data", tif.suffix == ".tif"
+              and a.dtype == kind and np.array_equal(a, imagecodecs.png_decode(png.read_bytes()))
+              and "Shoot" in ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(im.info["icc_profile"])))
+              and t.get("XResolution") == 300 and all(str(t.get(k)) == str(source.get(k)) for k in keep),
+              f"{tif.name} {a.dtype} {a.shape} {t.get('XResolution')}")
+    result, _ = run(r, e, raw, format="tiff16", ig=True, folder=str(TMP / "tif_ig"))
+    names = [f.name for f in result.files]
+    check("TIFF with Instagram copies: the copies are JPEG", names == [f"{raw.stem}.tif", f"{raw.stem}_ig_9x16.jpg",
+          f"{raw.stem}_ig_1x1.jpg"] and Image.open(result.files[1]).format == "JPEG", str(names))
     check("Keep both: the next free number for every file", export.free_number(raw, export.clean_options(
           {"folder": str(TMP / "out")})) == 2 and export.targets(raw, export.clean_options(
           {"folder": str(TMP / "out"), "ig": True}), 2)[1][1].name.endswith("_2_ig_9x16.jpg"))
