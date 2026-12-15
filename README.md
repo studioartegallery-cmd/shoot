@@ -13,6 +13,8 @@ has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG
 **I made Shoot for my own two cameras and have tried it only on those. Use it at your own risk. There is no warranty and
 no promise of support.**
 
+How to use it is in the [user manual](MANUAL.md).
+
 ## What it has been tried on
 
 | Camera | Lens |
