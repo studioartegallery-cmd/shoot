@@ -264,6 +264,24 @@ check("window: the sidebar fits its height", panel.minimumSizeHint().height() <=
 buttons = (panel.open_button, panel.edit_button, panel.sensor_button, panel.folder_button)
 check("window: the four buttons fit the sidebar's width",
       all(b.width() >= b.sizeHint().width() for b in buttons), [(b.width(), b.sizeHint().width()) for b in buttons])
+slider = panel.size_slider
+check("window: box size 5, in view under the readings", slider.isVisible() and slider.slider.value() == 5)
+places = [list(p) for p in window.sensor.positions]
+narrow = window.sensor.box(0, 1.5)
+slider.slider.setValue(2)
+app.processEvents()
+small = window.sensor.box(0, 1.5)
+check("window: 2 makes the boxes 2/5 as wide, read again at once, saved",
+      abs((small[2] - small[0]) / (narrow[2] - narrow[0]) - 0.4) < 1e-6 and window.sensor.reading is not None
+      and json.loads(path.read_text())["light_sensor_size"] == 2 and window.sensor.positions == places)
+slider.slider.setValue(10)
+app.processEvents()
+check("window: at 10 the sidebar still fits", panel.minimumSizeHint().height() <= panel.height(),
+      (panel.minimumSizeHint().height(), panel.height()))
+check("window: a size that cannot be used is left at 5",
+      settings_module.load(path).light_sensor_size == 10
+      and not (path.write_text(json.dumps({"light_sensor_size": 11})) and False)
+      and settings_module.load(path).light_sensor_size == 5)
 if len(sys.argv) > 1:
     window.grab().save(str(Path(sys.argv[1]) / "light_sensor_window.png"))
 window.timer.stop()

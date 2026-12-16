@@ -1,4 +1,4 @@
-# 1.4
+# 1.5
 """The image area of the editor (spec 4.1, 4.6, 4.7): the picture on neutral dark grey, zoom with the wheel up to 200 %,
 panning, the frame, the checkerboard where there is no picture, the Before / After split and the loupe.
 
@@ -394,6 +394,9 @@ class Canvas(QWidget):
     def wheelEvent(self, event):
         if not self.has_picture:
             return
+        if self.mode is not None and hasattr(self.mode, "wheel") and self.mode.wheel(self, event):
+            event.accept()
+            return
         steps = event.angleDelta().y() / 120.0
         if steps:
             self.set_zoom(self.current_zoom() * WHEEL_STEP ** steps, event.position())
@@ -407,6 +410,9 @@ class Canvas(QWidget):
         if (self.split and event.button() == Qt.MouseButton.LeftButton
                 and abs(pos.x() - self.split_at * self.width()) <= SPLIT_GRAB):
             self._drag = ("split",)
+            return
+        if event.button() == Qt.MouseButton.RightButton and getattr(self.mode, "cancel_on_right", False):
+            self.mode.editor.finish_mode(False)
             return
         if event.button() == Qt.MouseButton.LeftButton and self.mode is not None and self.mode.press(self, pos):
             self._drag = ("mode",)
@@ -472,3 +478,8 @@ class Canvas(QWidget):
         if self.mode is not None and self.mode.key(self, event):
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if self.mode is not None and hasattr(self.mode, "key_release"):
+            self.mode.key_release(self, event)
+        super().keyReleaseEvent(event)

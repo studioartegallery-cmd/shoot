@@ -1,9 +1,9 @@
-# 1.0
+# 1.1
 """The light sensor in the editor: the same five boxes as on the live view (app/lightsensor.py), here on the photo and
 read from its RAW data. The readings are of the light as recorded: lens correction, rotation, perspective and crop
 apply, exposure and tone edits do not. The boxes are drawn over the canvas and dragged there; a double-click switches
 the middle one off or on. They are not an edit of the photo: where they are is remembered for all photos, in
-editor_light_sensor.json beside the settings."""
+editor_light_sensor.json beside the settings, with their size."""
 
 import json
 import logging
@@ -23,22 +23,23 @@ class SensorOverlay:
     """What the canvas draws and drags. changed(): a box moved or was switched; released(): to be remembered."""
 
     def __init__(self, path, changed, released):
-        boxes, middle = None, True
+        boxes, middle, size = None, True, lightsensor.SIZE_DEFAULT
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             boxes, middle = data.get("boxes"), data.get("middle") is not False
+            size = data.get("size", size)
         except (OSError, ValueError, AttributeError):
             pass                                    # the first time: the first places
         self.path = path
-        self.sensor = lightsensor.LightSensor(boxes, middle_on=middle)
+        self.sensor = lightsensor.LightSensor(boxes, middle_on=middle, size=size)
         self.changed, self.released = changed, released
         self.drag = None
 
     def save(self):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps({"boxes": self.sensor.positions, "middle": self.sensor.middle_on}),
-                                 encoding="utf-8")
+            data = {"boxes": self.sensor.positions, "middle": self.sensor.middle_on, "size": self.sensor.size}
+            self.path.write_text(json.dumps(data), encoding="utf-8")
         except OSError as e:
             log.warning("the sensor's boxes could not be remembered: %s", e)
 

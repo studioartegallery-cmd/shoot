@@ -1,4 +1,4 @@
-# 3.2
+# 3.3
 """Shoot settings (spec 5.7, chapter 10; Phase 5 reading, Phase 8 dialog and saving). No Qt.
 
 The file is ~/.config/shoot/settings.json (JSON, one object):
@@ -29,6 +29,8 @@ takes its default silently, a wrong one with a line in the log. "tuning" holds o
 
 Rev 3.1: "light_sensor_boxes", where the five boxes of the light sensor were left (app/lightsensor.py); [] for their
 first places; "light_sensor_middle", false while the middle box is switched off.
+
+Rev 3.3: "light_sensor_size", how large those boxes are, 1 to 10 (5: the usual size).
 """
 
 import json
@@ -140,6 +142,7 @@ class Settings:
         self.tuning = {}
         self.light_sensor_boxes = []
         self.light_sensor_middle = True
+        self.light_sensor_size = 5
         self.path = path
         self.problems = []              # texts of every value that fell back to its default
 
@@ -183,6 +186,7 @@ class Settings:
             data[key] = list(value) if isinstance(value, list) else value
         data["light_sensor_boxes"] = [list(p) for p in self.light_sensor_boxes]
         data["light_sensor_middle"] = self.light_sensor_middle
+        data["light_sensor_size"] = self.light_sensor_size
         return data
 
     def update_from(self, other):
@@ -201,6 +205,7 @@ class Settings:
         self.tuning = dict(other.tuning)
         self.light_sensor_boxes = [list(p) for p in other.light_sensor_boxes]
         self.light_sensor_middle = other.light_sensor_middle
+        self.light_sensor_size = other.light_sensor_size
 
     def copy(self):
         s = Settings(path=self.path)
@@ -342,6 +347,13 @@ def load(path=SETTINGS_PATH):
             s.light_sensor_boxes = positions
     if isinstance(data.get("light_sensor_middle"), bool):
         s.light_sensor_middle = data["light_sensor_middle"]
+    if "light_sensor_size" in data:
+        if lightsensor.valid_size(data["light_sensor_size"]) is None:
+            text = "setting 'light_sensor_size' cannot be used, the boxes have their usual size"
+            log.warning("settings: %s", text)
+            s.problems.append(text)
+        else:
+            s.light_sensor_size = data["light_sensor_size"]
     if isinstance(data.get("tuning"), dict):
         s.tuning = dict(data["tuning"])
     return s

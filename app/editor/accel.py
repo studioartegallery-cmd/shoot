@@ -1,4 +1,4 @@
-# 1.2
+# 1.3
 """The pixel work (spec 5.3, 5.6): on the graphics card through OpenCL, and the same maths with NumPy and OpenCV on the
 processor. No Qt. The two give the same result within a small tolerance.
 
@@ -11,8 +11,11 @@ Steps
             what OpenCV's INTER_CUBIC uses)
   linear    white balance, highlight neutralisation, conversion to linear Rec.2020, exposure, then contrast and
             clarity on log luminance ("t", in stops from middle grey)
-  finish    structure (guided filter), base look curve, output colour space, rounding or dithering"""
+  finish    structure (guided filter), base look curve, output colour space, RGB levels, rounding or dithering
+The colour equalizer (app/editor/coloreq.py), when it is used, runs between the colour conversion and the tone part
+of `linear`: `equalize` makes the picture after exposure, changes it, and the rest of `linear` goes on from that."""
 
+import copy
 import logging
 import math
 import os
@@ -22,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from app.editor import colour
+from app.editor import colour, coloreq, levels
 
 log = logging.getLogger("shoot.editor")
 
@@ -55,6 +58,43 @@ class ToneParams:
         self.space = colour.SRGB
         self.saturation = 1.0                   # of the base look
         self.channels = None                    # 3x3 on the linear output: exposure of single colours
+        self.eq = None                          # coloreq.Equalizer
+        self.levels = None                      # levels.Levels
+        self.to_srgb = self.from_srgb = np.eye(3, dtype=np.float32)    # linear output <-> linear sRGB, for levels
+
+    def equalized(self):
+        """The same for a picture that `equalize` has made: colour and exposure are done."""
+        tp = copy.copy(self)
+        tp.wb, tp.matrix = np.ones(3, np.float32), np.eye(3, dtype=np.float32)
+        tp.gain, tp.lift, tp.eq = 1.0, 0.0, None
+        return tp
+
+
+def camera_colour(g, tp):
+    """(h, w, 4) of the warp -> (h, w, 3) linear Rec.2020 after white balance, highlights, exposure and blacks."""
+    c = g[..., :3] * tp.wb.astype(np.float32)
+    top = c.max(axis=2, keepdims=True)
+    k = np.clip(g[..., 3], 0, 1)[..., None]
+    c += (top - c) * k
+    c = c @ tp.matrix.astype(np.float32).T
+    c *= np.float32(tp.gain)
+    if tp.lift:
+        c = np.maximum(c + np.float32(tp.lift), 0)
+    return c
+
+
+def guided(guide, p, r, eps):
+    """He's guided filter: p smoothed, keeping the edges of `guide`."""
+    import cv2
+
+    def box(a):
+        return cv2.boxFilter(a, -1, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REPLICATE)
+
+    mean_i, mean_p = box(guide), box(p)
+    var = np.maximum(box(guide * guide) - mean_i * mean_i, 0)
+    a = (box(guide * p) - mean_i * mean_p) / (var + np.float32(eps))
+    b = mean_p - a * mean_i
+    return box(a) * guide + box(b)
 
 
 class Level:
@@ -196,24 +236,17 @@ class CpuBackend:
 
     def linear(self, geom, tp, clarity=None):
         """(lin (h, w, 4) = rgb after exposure and t0, t (h, w))."""
+        if tp.eq is not None:
+            geom, tp = self.equalize(geom, tp), tp.equalized()
         h, w = geom.shape[:2]
         lin = np.empty((h, w, 4), np.float32)
         t = np.empty((h, w), np.float32)
-        M = tp.matrix.astype(np.float32)
         lum = colour.LUMA_2020.astype(np.float32)
 
         def band(a, b):
             g = geom[a:b]
-            hl = g[..., 3]
-            outside = hl < 0
-            c = g[..., :3] * tp.wb.astype(np.float32)
-            top = c.max(axis=2, keepdims=True)
-            k = np.clip(hl, 0, 1)[..., None]
-            c += (top - c) * k
-            c = c @ M.T
-            c *= np.float32(tp.gain)
-            if tp.lift:
-                c = np.maximum(c + np.float32(tp.lift), 0)
+            outside = g[..., 3] < 0
+            c = camera_colour(g, tp)
             y = c @ lum
             t0 = np.log2(np.maximum(y, 1e-6) / np.float32(tp.mid))
             if tp.contrast:
@@ -240,6 +273,40 @@ class CpuBackend:
 
         self._bands(h, band)
         return lin, t
+
+    def equalize(self, geom, tp):
+        """(h, w, 4): the picture after exposure with the colour equalizer on it, ready for the rest of `linear`."""
+        eqz = tp.eq
+        h, w = geom.shape[:2]
+        rgb = np.empty((h, w, 3), np.float32)
+        lab = np.empty((h, w, 3), np.float32)
+        corr = np.empty((h, w, 3), np.float32)
+        out = np.empty((h, w, 4), np.float32)
+
+        def first(a, b):
+            rgb[a:b] = camera_colour(geom[a:b], tp)
+            rgb[a:b][geom[a:b, :, 3] < 0] = 0
+            lab[a:b] = coloreq.to_lab(rgb[a:b])
+
+        self._bands(h, first)
+        light = np.ascontiguousarray(lab[..., 0])
+        pa, pb = np.ascontiguousarray(lab[..., 1]), np.ascontiguousarray(lab[..., 2])
+        if eqz.radius_hue:
+            pa = guided(light, pa, eqz.radius_hue, coloreq.EPS_HUE)
+            pb = guided(light, pb, eqz.radius_hue, coloreq.EPS_HUE)
+        self._bands(h, lambda a, b: corr.__setitem__(slice(a, b),
+                                                     coloreq.corrections(lab[a:b], pa[a:b], pb[a:b], eqz)))
+        if eqz.radius_effect:
+            for k in range(3):
+                corr[..., k] = guided(light, np.ascontiguousarray(corr[..., k]), eqz.radius_effect,
+                                      coloreq.EPS_EFFECT)
+
+        def last(a, b):
+            out[a:b, :, :3] = coloreq.apply(rgb[a:b], lab[a:b], corr[a:b], eqz)
+            out[a:b, :, 3] = np.where(geom[a:b, :, 3] < 0, -1.0, 0.0)
+
+        self._bands(h, last)
+        return out
 
     def t_array(self, t):
         return t
@@ -304,6 +371,10 @@ class CpuBackend:
             o = np.clip(y[..., None] + (o - y[..., None]) * k[..., None], 0, 1)
             if tp.channels is not None:
                 o = np.clip(o @ tp.channels.T, 0, 1)
+            if tp.levels is not None:
+                s = colour.encode(o @ tp.to_srgb.T, colour.SRGB).astype(np.float32)
+                s = colour.decode(levels.apply(s, tp.levels), colour.SRGB).astype(np.float32)
+                o = np.clip(s @ tp.from_srgb.T, 0, 1)
             enc = colour.encode(o, tp.space).astype(np.float32) * top
             if dither:
                 enc += _tpdf(offset[0], offset[1] + a, w, b - a) * np.clip(np.minimum(enc, top - enc), 0, 1)
@@ -357,6 +428,18 @@ def _tpdf(ox, oy, w, h):
 
 
 # ====================================================================== graphics card
+
+
+def _defines():
+    """Numbers the kernels share with the processor's code."""
+    lines = [f"#define LEVELS_N {levels.TABLE_N}", f"#define LEVELS_HI ({levels.TABLE_HI:.8f}f)",
+             f"#define EQ_N {coloreq.LUT_N}"]
+    for name, m in (("TO_LMS", coloreq.TO_LMS), ("TO_LAB", coloreq.TO_LAB), ("FROM_LAB", coloreq.FROM_LAB),
+                    ("FROM_LMS", coloreq.FROM_LMS)):
+        for i, r in enumerate(m):
+            lines.append(f"#define {name}{i} ((float3)({r[0]:.9e}f, {r[1]:.9e}f, {r[2]:.9e}f))")
+    return "\n".join(lines) + "\n"
+
 
 KERNELS = r"""
 #define CURVE_LO (-16.0f)
@@ -456,6 +539,15 @@ __kernel void warp(__global const float4 *src, int sw, int sh, float lscale, __g
     out[o] = (2 * n >= ss * ss) ? (float4)(sum / n, hs / n) : (float4)(0, 0, 0, -1);
 }
 
+static float3 camera_colour(float4 g, float4 wb, float4 m0, float4 m1, float4 m2, float gain, float lift) {
+    float3 c = g.xyz * wb.xyz;
+    float top = max(c.x, max(c.y, c.z));
+    c += ((float3)(top) - c) * clamp(g.w, 0.0f, 1.0f);
+    c = (float3)(dot(m0.xyz, c), dot(m1.xyz, c), dot(m2.xyz, c)) * gain;
+    if (lift != 0) c = max(c + lift, 0.0f);
+    return c;
+}
+
 __kernel void linear_stage(__global const float4 *geom, float4 wb, float4 m0, float4 m1, float4 m2, float gain,
                            float mid, float contrast, float cwidth, float clarity, float clow, float chigh,
                            __global const float2 *ab, int lw, int lh, float4 map, __global float4 *lin,
@@ -468,11 +560,7 @@ __kernel void linear_stage(__global const float4 *geom, float4 wb, float4 m0, fl
         t[o] = OUTSIDE_T;
         return;
     }
-    float3 c = g.xyz * wb.xyz;
-    float top = max(c.x, max(c.y, c.z));
-    c += ((float3)(top) - c) * clamp(g.w, 0.0f, 1.0f);
-    c = (float3)(dot(m0.xyz, c), dot(m1.xyz, c), dot(m2.xyz, c)) * gain;
-    if (lift != 0) c = max(c + lift, 0.0f);
+    float3 c = camera_colour(g, wb, m0, m1, m2, gain, lift);
     float y = 0.2627002f * c.x + 0.6779981f * c.y + 0.0593017f * c.z;
     float t0 = log2(max(y, 1e-6f) / mid);
     float tt = t0;
@@ -539,6 +627,41 @@ static float look(__global const float *curve, int n, float v) {
     return mix(curve[i], curve[i + 1], pos - i);
 }
 
+static float look_level(__global const float *table, float v) {
+    float pos = clamp(v * ((LEVELS_N - 1) / LEVELS_HI), 0.0f, LEVELS_N - 1.001f);
+    int i = (int)pos;
+    return mix(table[i], table[i + 1], pos - i);
+}
+
+static float3 srgb_encode(float3 e) {
+    float3 low = 12.92f * e, high = 1.055f * pow(e, 1.0f / 2.4f) - 0.055f;
+    return select(high, low, islessequal(e, (float3)(0.0031308f)));
+}
+
+static float3 srgb_decode(float3 v) {
+    float3 low = v / 12.92f, high = pow((v + 0.055f) / 1.055f, 2.4f);
+    return select(high, low, islessequal(v, (float3)(0.04045f)));
+}
+
+/* RGB levels on encoded sRGB; the numbers of `norm` are those of levels.PRESERVE */
+static float3 apply_levels(float3 s, __global const float *table, int norm) {
+    float3 o;
+    if (norm == 0) {
+        o = (float3)(look_level(table, s.x), look_level(table + LEVELS_N, s.y),
+                     look_level(table + 2 * LEVELS_N, s.z));
+    } else {
+        float n;
+        if (norm == 1) n = 0.2126f * s.x + 0.7152f * s.y + 0.0722f * s.z;
+        else if (norm == 2) n = max(s.x, max(s.y, s.z));
+        else if (norm == 3) n = (s.x + s.y + s.z) / 3.0f;
+        else if (norm == 4) n = s.x + s.y + s.z;
+        else if (norm == 5) n = sqrt(dot(s, s));
+        else n = dot(s * s, s) / max(dot(s, s), 1e-12f);
+        o = n > 1e-6f ? s * (look_level(table, n) / n) : (float3)(0.0f);
+    }
+    return clamp(o, 0.0f, 1.0f);
+}
+
 static float hash01(uint x, uint y, uint c) {
     uint h = (x * 73856093u) ^ (y * 19349663u) ^ c;
     h ^= h >> 13;
@@ -551,7 +674,8 @@ __kernel void finish(__global const float4 *geom, __global const float4 *lin, __
                      __global const float *q, float structure, float noise, float clow,
                      __global const float *curve, int n, float4 m0, float4 m1, float4 m2, float4 luma, int space,
                      int bits, int dither, int ox, int oy, float saturation, __global uchar *out8, __global ushort *out16,
-                     int mix_on, float4 c0, float4 c1, float4 c2) {
+                     int mix_on, float4 c0, float4 c1, float4 c2, int lv_norm, __global const float *lv_table,
+                     float4 s0, float4 s1, float4 s2, float4 f0, float4 f1, float4 f2) {
     int i = get_global_id(0), j = get_global_id(1);
     size_t o = (size_t)j * get_global_size(0) + i;
     float top = bits == 16 ? 65535.0f : 255.0f;
@@ -577,6 +701,11 @@ __kernel void finish(__global const float4 *geom, __global const float4 *lin, __
         if (small_ < 0) e = (float3)(y) + (e - y) * (y / max(y - small_, 1e-9f));
         e = clamp(e, 0.0f, 1.0f);
         if (mix_on) e = clamp((float3)(dot(c0.xyz, e), dot(c1.xyz, e), dot(c2.xyz, e)), 0.0f, 1.0f);
+        if (lv_norm >= 0) {
+            float3 s = clamp((float3)(dot(s0.xyz, e), dot(s1.xyz, e), dot(s2.xyz, e)), 0.0f, 1.0f);
+            s = srgb_decode(apply_levels(srgb_encode(s), lv_table, lv_norm));
+            e = clamp((float3)(dot(f0.xyz, s), dot(f1.xyz, s), dot(f2.xyz, s)), 0.0f, 1.0f);
+        }
         if (space == 1) {
             e = pow(e, 256.0f / 563.0f);
         } else {
@@ -596,6 +725,95 @@ __kernel void finish(__global const float4 *geom, __global const float4 *lin, __
     }
     if (bits == 16) vstore4(convert_ushort4(px), o, out16);
     else vstore4(convert_uchar4(px), o, out8);
+}
+
+/* ---- the colour equalizer: see app/editor/coloreq.py, whose functions these follow */
+
+static float3 mat3(float3 r0, float3 r1, float3 r2, float3 v) {
+    return (float3)(dot(r0, v), dot(r1, v), dot(r2, v));
+}
+
+__kernel void eq_lab(__global const float4 *geom, float4 wb, float4 m0, float4 m1, float4 m2, float gain,
+                     float lift, __global float4 *rgb, __global float4 *lab) {
+    size_t o = get_global_id(0);
+    float4 g = geom[o];
+    float3 c = g.w < 0 ? (float3)(0.0f) : camera_colour(g, wb, m0, m1, m2, gain, lift);
+    float3 lms = mat3(TO_LMS0, TO_LMS1, TO_LMS2, c);
+    float3 root = copysign(cbrt(fabs(lms)), lms);
+    rgb[o] = (float4)(c, g.w < 0 ? -1.0f : 0.0f);
+    lab[o] = (float4)(mat3(TO_LAB0, TO_LAB1, TO_LAB2, root), 0.0f);
+}
+
+__kernel void get_plane(__global const float4 *src, int channel, __global float *out) {
+    size_t i = get_global_id(0);
+    float4 v = src[i];
+    out[i] = channel == 0 ? v.x : channel == 1 ? v.y : v.z;
+}
+
+__kernel void product(__global const float *a, __global const float *b, __global float *out) {
+    size_t i = get_global_id(0);
+    out[i] = a[i] * b[i];
+}
+
+/* box means with a running sum: the same time at every radius */
+__kernel void run_h(__global const float *in, __global float *out, int r, int w) {
+    size_t row = (size_t)get_global_id(0) * w;
+    float s = 0, n = 2 * r + 1;
+    for (int k = -r; k <= r; k++) s += in[row + clamp(k, 0, w - 1)];
+    for (int x = 0; x < w; x++) {
+        out[row + x] = s / n;
+        s += in[row + min(x + r + 1, w - 1)] - in[row + max(x - r, 0)];
+    }
+}
+
+__kernel void run_v(__global const float *in, __global float *out, int r, int w, int h) {
+    size_t x = get_global_id(0);
+    float s = 0, n = 2 * r + 1;
+    for (int k = -r; k <= r; k++) s += in[(size_t)clamp(k, 0, h - 1) * w + x];
+    for (int y = 0; y < h; y++) {
+        out[(size_t)y * w + x] = s / n;
+        s += in[(size_t)min(y + r + 1, h - 1) * w + x] - in[(size_t)max(y - r, 0) * w + x];
+    }
+}
+
+/* in place: corr_ip becomes a, mean_p becomes b */
+__kernel void gf_coeff(__global const float *mean_i, __global float *mean_p, __global const float *corr_ii,
+                       __global float *corr_ip, float eps) {
+    size_t i = get_global_id(0);
+    float m = mean_i[i], p = mean_p[i];
+    float a = (corr_ip[i] - m * p) / (max(corr_ii[i] - m * m, 0.0f) + eps);
+    corr_ip[i] = a;
+    mean_p[i] = p - a * m;
+}
+
+__kernel void eq_corr(__global const float4 *lab, __global const float *a, __global const float *b,
+                      __global const float4 *lut, float threshold, float steep, __global float *turn,
+                      __global float *sat, __global float *bright) {
+    size_t o = get_global_id(0);
+    float hue = degrees(atan2(b[o], a[o]));
+    if (hue < 0) hue += 360.0f;
+    float pos = hue * (EQ_N / 360.0f);
+    int i = (int)pos % EQ_N;
+    float4 v = mix(lut[i], lut[(i + 1) % EQ_N], pos - floor(pos));
+    float s = hypot(a[o], b[o]) / max(lab[o].x, 1e-4f);
+    float w = 1.0f / (1.0f + exp(clamp((threshold - s) * steep, -40.0f, 40.0f)));
+    turn[o] = v.x;
+    sat[o] = v.y * w;
+    bright[o] = v.z * w;
+}
+
+__kernel void eq_apply(__global const float4 *rgb, __global const float4 *lab, __global const float *turn,
+                       __global const float *sat, __global const float *bright, float white,
+                       __global float4 *out) {
+    size_t o = get_global_id(0);
+    float4 c = rgb[o], l = lab[o];
+    float cs = cos(turn[o]), sn = sin(turn[o]), k = max(1.0f + sat[o], 0.0f);
+    float y = 0.2627002f * c.x + 0.6779981f * c.y + 0.0593017f * c.z;
+    float t = clamp((y - 0.5f * white) / (0.5f * white), 0.0f, 1.0f);
+    float f = max(1.0f + bright[o] * (1.0f - t * t * (3.0f - 2.0f * t)), 0.0f);
+    float3 n = (float3)(l.x * f, (l.y * cs - l.z * sn) * k * f, (l.y * sn + l.z * cs) * k * f);
+    float3 lms = mat3(FROM_LAB0, FROM_LAB1, FROM_LAB2, n);
+    out[o] = (float4)(mat3(FROM_LMS0, FROM_LMS1, FROM_LMS2, lms * lms * lms), c.w);
 }
 """
 
@@ -617,14 +835,15 @@ class GpuBackend:
                 # NVIDIA writes notes while building the program; errors still raise
                 warnings.filterwarnings("ignore", category=cl.CompilerWarning)
                 GpuBackend._context = cl.Context([device])
-                GpuBackend._program = cl.Program(GpuBackend._context, KERNELS).build()
+                GpuBackend._program = cl.Program(GpuBackend._context, _defines() + KERNELS).build()
         self.ctx = GpuBackend._context
         self.device = self.ctx.devices[0]
         self.queue = cl.CommandQueue(self.ctx)
         # kernel objects hold their arguments, so every backend (thread) has its own
         self.k = {name: cl.Kernel(GpuBackend._program, name)
                   for name in ("prepare", "halve", "warp", "linear_stage", "box_h", "box_v", "square",
-                               "coefficients", "apply_guide", "finish")}
+                               "coefficients", "apply_guide", "finish", "eq_lab", "get_plane", "product",
+                               "run_h", "run_v", "gf_coeff", "eq_corr", "eq_apply")}
         self.description = f"graphics card {self.device.name.strip()} (OpenCL)"
         self._grids = {}
         self._curves = {}
@@ -698,7 +917,67 @@ class GpuBackend:
         self.queue.finish()
         return out
 
+    def equalize(self, geom, tp):
+        eqz = tp.eq
+        w, h = geom.w, geom.h
+        n = (w * h,)
+        rgb, lab = _Image(self._buffer(w * h * 16), w, h), self._buffer(w * h * 16)
+        M = tp.matrix
+        self._run("eq_lab", n, geom.buf, _f4(tp.wb), _f4(M[0]), _f4(M[1]), _f4(M[2]), np.float32(tp.gain),
+                  np.float32(tp.lift), rgb.buf, lab)
+
+        def plane():
+            return self._buffer(w * h * 4)
+
+        light, pa, pb = plane(), plane(), plane()
+        for channel, buf in enumerate((light, pa, pb)):
+            self._run("get_plane", n, lab, np.int32(channel), buf)
+        if eqz.radius_hue:
+            pa, pb = self._smooth(light, (pa, pb), w, h, eqz.radius_hue, coloreq.EPS_HUE)
+        key = eqz.lut.tobytes()
+        lut = self._curves.get(key)
+        if lut is None:
+            if len(self._curves) > 8:
+                self._curves.clear()
+            lut = self._curves[key] = self._upload(eqz.lut)
+        corr = [plane(), plane(), plane()]
+        self._run("eq_corr", n, lab, pa, pb, lut, np.float32(eqz.threshold), np.float32(eqz.steep), *corr)
+        if eqz.radius_effect:
+            corr = self._smooth(light, corr, w, h, eqz.radius_effect, coloreq.EPS_EFFECT)
+        out = _Image(self._buffer(w * h * 16), w, h)
+        self._run("eq_apply", n, rgb.buf, lab, *corr, np.float32(eqz.white), out.buf)
+        self.queue.finish()
+        return out
+
+    def _smooth(self, guide, planes, w, h, r, eps):
+        """The guided filter on each of `planes` (float buffers)."""
+        n = (w * h,)
+        tmp = self._buffer(w * h * 4)
+
+        def box(a):
+            out = self._buffer(w * h * 4)
+            self._run("run_h", (h,), a, tmp, np.int32(r), np.int32(w))
+            self._run("run_v", (w,), tmp, out, np.int32(r), np.int32(w), np.int32(h))
+            return out
+
+        def times(a, b):
+            out = self._buffer(w * h * 4)
+            self._run("product", n, a, b, out)
+            return out
+
+        mean_i, corr_ii = box(guide), box(times(guide, guide))
+        out = []
+        for p in planes:
+            b, a = box(p), box(times(guide, p))
+            self._run("gf_coeff", n, mean_i, b, corr_ii, a, np.float32(eps))
+            mean_a, mean_b, q = box(a), box(b), self._buffer(w * h * 4)
+            self._run("apply_guide", n, mean_a, mean_b, guide, q)
+            out.append(q)
+        return out
+
     def linear(self, geom, tp, clarity=None):
+        if tp.eq is not None:
+            geom, tp = self.equalize(geom, tp), tp.equalized()
         w, h = geom.w, geom.h
         lin = _Image(self._buffer(w * h * 16), w, h)
         t = _Image(self._buffer(w * h * 4), w, h)
@@ -752,6 +1031,15 @@ class GpuBackend:
             if len(self._curves) > 8:
                 self._curves.clear()
             curve = self._curves[key] = self._upload(tp.curve)
+        lv_norm, lv_table = -1, self._dummy
+        if tp.levels is not None:
+            lv_norm = tp.levels.norm
+            key = tp.levels.table.tobytes()
+            lv_table = self._curves.get(key)
+            if lv_table is None:
+                if len(self._curves) > 8:
+                    self._curves.clear()
+                lv_table = self._curves[key] = self._upload(tp.levels.table)
         dtype = np.uint16 if bits == 16 else np.uint8
         out = self._buffer(w * h * 4 * dtype().itemsize)
         M = tp.out_matrix
@@ -762,7 +1050,8 @@ class GpuBackend:
                   np.int32(offset[0]), np.int32(offset[1]), np.float32(tp.saturation), out if bits == 8 else self._dummy,
                   out if bits == 16 else self._dummy,
                   np.int32(tp.channels is not None), *(_f4(row) for row in (np.eye(3) if tp.channels is None
-                                                                            else tp.channels)))
+                                                                            else tp.channels)),
+                  np.int32(lv_norm), lv_table, *(_f4(row) for row in (*tp.to_srgb, *tp.from_srgb)))
         return self._download(out, (h, w, 4), dtype)
 
     def mean_camera(self, geom):

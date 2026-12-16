@@ -1,10 +1,11 @@
-# 1.2
+# 1.3
 """The fixed processing order (spec 5.3) and what can be kept between two renders (spec 5.5, 5.6). No Qt.
 
 A Renderer turns (edits, variant, scale, rectangle) into pixels. Preview, zoomed view and export all go through the
 same code, so they show the same picture:
   1. geometry: one warp from the decoded data (kept: a tone change does not redo it)
-  2. tone: white balance, colour, exposure, contrast, clarity, structure, base look, output colour space
+  2. tone: white balance, colour, exposure, colour equalizer, contrast, clarity, structure, base look, output colour
+     space, RGB levels
 
 Clarity works on a broad scale, so its guided filter is computed once on a small copy of the whole finished picture
 (CLARITY_LONG pixels on the long side) and read from there by every render: the same result at any zoom and in the
@@ -19,7 +20,7 @@ from collections import OrderedDict
 import numpy as np
 
 from app import lightsensor
-from app.editor import accel, card, colour, geometry, lens, params
+from app.editor import accel, card, colour, coloreq, geometry, lens, levels, params
 
 CLARITY_LONG = 1536
 TILE_ROWS = 1024
@@ -147,13 +148,20 @@ class Renderer:
             to_srgb = colour.from_working(colour.SRGB) @ np.linalg.inv(colour.from_working(space))
             tp.channels = (np.linalg.inv(to_srgb) @ np.diag(2.0 ** stops) @ to_srgb).astype(np.float32)
         tp.saturation = 1.0 if profile else tu["base_saturation"]
+        if coloreq.active(edits["coloreq"]):
+            tp.eq = coloreq.Equalizer(edits["coloreq"], z * geo.out_w / geo.crop[2])
+        if levels.active(edits["levels"]):
+            tp.levels = levels.Levels(edits["levels"])
+            tp.to_srgb = (colour.from_working(colour.SRGB)
+                          @ np.linalg.inv(colour.from_working(space))).astype(np.float32)
+            tp.from_srgb = np.linalg.inv(tp.to_srgb).astype(np.float32)
         return tp
 
     def _clarity_coefficients(self, edits, geo):
         """(h, w, 2) slope and offset of the guided filter on the small copy of the whole picture."""
         import cv2
         key = _key(self._geom_key(edits, geo.variant, geo), geo.variant, edits["wb"], edits["exposure"],
-                   edits["black"], edits["contrast"], edits.get("card"))
+                   edits["black"], edits["contrast"], edits.get("card"), edits["coloreq"])
         if key in self._clarity:
             self._clarity.move_to_end(key)
             return self._clarity[key]
@@ -194,6 +202,7 @@ class Renderer:
             w, h = max(1, min(full_w - x, w)), max(1, min(full_h - y, h))
         tp = self.tone_params(edits, geo, z, space)
         pad = 2 * tp.structure_radius + 1 if tp.structure else 0
+        pad += tp.eq.pad if tp.eq else 0
         x0, y0, x1, y1 = x - pad, y - pad, x + w + pad, y + h + pad
         if not outside:
             x0, y0, x1, y1 = max(0, x0), max(0, y0), min(full_w, x1), min(full_h, y1)
@@ -234,6 +243,75 @@ class Renderer:
         temp, tint = self.picture.wb.from_mul(mul)
         return float(temp), float(max(-200.0, min(200.0, tint)))
 
+
+    def levels_input(self, edits, variant, z, rect=None):
+        """(N, 3) encoded sRGB 0..1 of the picture as it comes into RGB levels (the rectangle of the picture at scale
+        z, or all of it): for the histogram of that tool, its pickers and Auto."""
+        before = dict(edits, levels=levels.defaults())
+        out = self.render(before, variant, z, rect, colour.SRGB, 16, keep=False)
+        return (out[..., :3][out[..., 3] > 0] / 65535.0).astype(np.float32)
+
+    def _scene(self, edits, variant, z):
+        """The colour equalizer's input at scale z, on the processor: (geometry array, rgb, lab, a, b, params)."""
+        geo = self.geometry(edits, variant)
+        w, h = scaled_dims(geo, z)
+        geom = self.backend.array(self._warp(edits, geo, z, (0, 0, w, h)))
+        tp = self.tone_params(edits, geo, z, colour.SRGB)
+        rgb = accel.camera_colour(geom, tp)
+        rgb[geom[..., 3] < 0] = 0
+        lab = coloreq.to_lab(rgb)
+        a, b = np.ascontiguousarray(lab[..., 1]), np.ascontiguousarray(lab[..., 2])
+        eq = edits["coloreq"]
+        r = int(round(eq["radius"] * z * geo.out_w / geo.crop[2])) if eq["filter"] else 0
+        if r:
+            light = np.ascontiguousarray(lab[..., 0])
+            a, b = accel.guided(light, a, r, coloreq.EPS_HUE), accel.guided(light, b, r, coloreq.EPS_HUE)
+        return geom, rgb, lab, a, b, tp
+
+    def eq_map(self, edits, variant="final", long_side=1200):
+        """For pointing at the picture: the hue (degrees) and brightness (luminance) of every place, as the
+        equalizer sees them. Places are fractions of the picture without frame."""
+        geo = self.geometry(edits, variant)
+        z = min(1.0, long_side / max(geo.out_w, geo.out_h))
+        geom, rgb, _, a, b, _ = self._scene(edits, variant, z)
+        return {"hue": np.degrees(np.arctan2(b, a)) % 360.0, "chroma": np.hypot(a, b),
+                "y": rgb @ colour.LUMA_2020.astype(np.float32), "valid": geom[..., 3] >= 0}
+
+    def eq_view(self, edits, variant, z, rect, show):
+        """A picture that explains the equalizer, (h, w, 4) uint8. show: "weight" (blue: a pixel is hardly changed
+        in saturation and brightness, red: fully) or a tab's name (red where it raises, blue where it lowers)."""
+        plain = dict(edits, coloreq=dict(edits["coloreq"], on=False), levels=levels.defaults())
+        under = self.render(plain, variant, z, rect, colour.SRGB, 8)
+        geo = self.geometry(edits, variant)
+        full_w, full_h = scaled_dims(geo, z)
+        x, y, w, h = rect if rect else (0, 0, full_w, full_h)
+        x, y = max(0, min(full_w - 1, x)), max(0, min(full_h - 1, y))
+        w, h = under.shape[1], under.shape[0]
+        geom = self.backend.array(self._warp(edits, geo, z, (x, y, w, h), keep=False))
+        tp = self.tone_params(edits, geo, z, colour.SRGB)
+        rgb = accel.camera_colour(geom, tp)
+        lab = coloreq.to_lab(np.maximum(rgb, 0))
+        a, b = lab[..., 1], lab[..., 2]
+        eqz = coloreq.Equalizer(edits["coloreq"], z * geo.out_w / geo.crop[2])
+        grey = (under[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32))[..., None].astype(np.float32)
+        grey = np.repeat(grey, 3, axis=2)
+        red, blue = np.array([230, 50, 40], np.float32), np.array([40, 90, 230], np.float32)
+        if show == "weight":
+            k = coloreq.weight(lab, a, b, eqz)[..., None].astype(np.float32)
+            colours = blue * (1 - k) + red * k
+            mixed = 0.3 * grey + 0.7 * colours
+        else:
+            corr = coloreq.corrections(lab, a, b, eqz)
+            i = coloreq.TABS.index(show)
+            amount = corr[..., i] / (np.pi / 4 if show == "hue" else 0.5)
+            if show == "hue":                           # a grey pixel has no hue to turn
+                amount = amount * coloreq.weight(lab, a, b, eqz)
+            k = np.clip(np.abs(amount), 0, 1)[..., None].astype(np.float32)
+            mixed = grey * (1 - k) + np.where((amount > 0)[..., None], red, blue) * k
+        out = under.copy()
+        out[..., :3] = np.clip(mixed + 0.5, 0, 255).astype(np.uint8)
+        out[under[..., 3] == 0] = 0
+        return out
 
     def measure_boxes(self, edits, boxes):
         """The light sensor on the RAW: boxes as (u0, v0, u1, v1) fractions of the finished picture without frame.

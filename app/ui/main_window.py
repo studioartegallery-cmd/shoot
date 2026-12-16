@@ -1,4 +1,4 @@
-# 4.5
+# 4.6
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -60,6 +60,7 @@ them, the sidebar shows the result, and where the boxes were left goes into the 
 
 Rev 4.4: "Calibrate" under the sensor takes six shots of the white in the boxes (app/sensorcal.py) and keeps the
 camera's tone curve for this model and picture style. While it runs the control box waits (control.locked).
+Rev 4.6: "Box size" under the sensor's readings, 1 to 10, remembered with the boxes.
 """
 
 import logging
@@ -240,7 +241,11 @@ class MainWindow(QMainWindow):
 
         self.live_view = LiveImageWidget()
         self.live_view.set_view(self.view)
-        self.sensor = LightSensor(self.settings.light_sensor_boxes, middle_on=self.settings.light_sensor_middle)
+        self.sensor = LightSensor(self.settings.light_sensor_boxes, middle_on=self.settings.light_sensor_middle,
+                                  size=self.settings.light_sensor_size)
+        self.right_panel.size_slider.put(self.sensor.size)
+        self.right_panel.size_slider.changed.connect(self._on_sensor_size)
+        self.right_panel.size_slider.committed.connect(lambda size: self._save_sensor())
         self.right_panel.sensor_toggled.connect(
             lambda on: self.live_view.set_sensor(self.sensor if on else None))
         self.live_view.sensor_read.connect(self.right_panel.show_sensor)
@@ -562,10 +567,15 @@ class MainWindow(QMainWindow):
         else:
             self._on_control_message("Settings saved", "info")
 
+    def _on_sensor_size(self, size):
+        self.sensor.set_size(size)
+        self.live_view.sensor_resized()
+
     def _save_sensor(self):
-        """Remember where the light sensor's boxes were left, and whether the middle one is on."""
+        """Remember where the light sensor's boxes were left, how large they are and whether the middle one is on."""
         self.settings.light_sensor_boxes = [list(p) for p in self.sensor.positions]
         self.settings.light_sensor_middle = self.sensor.middle_on
+        self.settings.light_sensor_size = self.sensor.size
         problem = save_settings(self.settings)
         if problem:
             self._on_control_message(problem, "warning")

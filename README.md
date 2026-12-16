@@ -164,6 +164,9 @@ white; double-click the middle box (5) to switch it off when there is nothing wh
   Optimizer **off** in the camera.
 - A lens darkens the corners a little. Boxes equally far from the middle of the picture are affected alike.
 
+**Box size**, under the readings, makes the boxes smaller or larger (1 to 10, 5 is usual), for when one takes in
+something that is not white.
+
 **Calibrate.** The live picture is bent by the camera's tone curve. The curve for the R5 Mark II with the picture style
 Standard is built in. For another camera or picture style the sensor says its readings are approximate until you
 calibrate it: put the boxes on something white, set the camera to **M** with a fixed ISO, press **Calibrate** and leave
@@ -183,6 +186,8 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
 - **Geometry:** lens correction, rotate, perspective (with guides to straighten an artwork), crop, size in mm, cm,
   inches or pixels, and a frame around the picture.
 - **Tone:** white balance, exposure, blacks, contrast, clarity, structure, and the exposure of red, green and blue.
+- **RGB levels:** black, grey and white points, for all colours together or for each, with pickers and auto levels.
+- **Colour equalizer:** the hue, saturation and brightness of eight colours, each on its own.
 - **Colour card:** photograph a ColorChecker 24 or a SpyderCheckr 24 under your lights, press **Calibrate** and click
   its four corner patches. Save the result under a name and pick it for every photo taken in the same light. So far
   only the ColorChecker has been tried with a real card.
@@ -192,7 +197,8 @@ photo itself is never changed: the edits are kept beside it in a small `.sht` fi
 - **Metadata:** what the file says about the photo, in the left sidebar.
 - **Film strip and compare:** put a second photo beside the one you are editing, see [below](#film-strip-and-compare).
 
-Each tool is a box that opens and closes with a click on its title, and the editor remembers which are open.
+Each tool is a box that opens and closes with a click on its title. The boxes on the right are all closed when you
+open the editor.
 
 New edits of a RAW photo start with lens correction and a white frame on; both can be turned off, and Settings holds
 these starting values. In a session folder exports go next to the photo, otherwise into an `export` folder beside it.

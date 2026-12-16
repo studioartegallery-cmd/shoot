@@ -1,4 +1,4 @@
-# 1.4
+# 1.6
 """The tools of the right sidebar (spec chapter 6), in the order one works (rev 1.4): check the picture and the
 light, then shape it, then colour and tone. Only the order: every tool can be used at any time. The panel reads the editor's
 working edits and calls back into the editor; it holds no state of its own about the photo."""
@@ -8,6 +8,8 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QColorDialog, QLabel, QVBoxLayout, QWidget
 
 from app.editor import card, geometry, params, units
+from app.editor.ui.coloreq_box import ColourEqBox
+from app.editor.ui.levels_box import LevelsBox
 from app.editor.ui.panels import set_on
 from app.editor.ui.widgets import Combo, NumberBox, Section, ValueSlider, button, check, dim_label, row
 from app.ui import sensor_view, theme
@@ -93,6 +95,10 @@ class ToolsPanel(QWidget):
             slider.committed.connect(lambda value, k=key, t=label: self._tone_done(k, t))
             self.tone.body.addWidget(slider)
         v.addWidget(self.tone)
+        self.levels = LevelsBox(editor)
+        self.coloreq = ColourEqBox(editor)
+        v.addWidget(self.levels.section)
+        v.addWidget(self.coloreq.section)
         v.addStretch(1)
 
     # ---------------------------------------------------------- lens
@@ -505,6 +511,11 @@ class ToolsPanel(QWidget):
                                                     "read from the RAW.\nDouble-click box 5 to switch it off or on.")
         self.sensor_button.clicked.connect(lambda: self.editor.set_sensor_on(not self.editor.sensor_on))
         s.body.addWidget(self.sensor_button)
+        self.sensor_size = sensor_view.SizeSlider()
+        self.sensor_size.setVisible(False)
+        self.sensor_size.changed.connect(lambda size: self.editor.set_sensor_size(size))
+        self.sensor_size.committed.connect(lambda size: self.editor.sensor.save())
+        s.body.addWidget(self.sensor_size)
         self.sensor_readout = sensor_view.Readout()
         self.sensor_readout.setVisible(False)
         s.body.addWidget(self.sensor_readout)
@@ -524,11 +535,14 @@ class ToolsPanel(QWidget):
         for section, own in ((self.lens_section, None), (self.rotate_section, None),
                              (self.perspective_section, "perspective"), (self.crop_section, "crop"),
                              (self.scale_section, None), (self.frame_section, None), (self.card_section, "card"),
-                             (self.wb_section, "wb"), (self.tone, None)):
+                             (self.wb_section, "wb"), (self.tone, None), (self.levels.section, "levels"),
+                             (self.coloreq.section, "coloreq")):
             section.hold(own is not None and mode == own)
-            section.setEnabled(mode is None or mode == own or (mode == "wb" and own is None))
+            section.setEnabled(mode is None or mode == own or getattr(ed.mode, "passive", False)
+                               or (mode == "wb" and own is None))
         self.sensor_section.setEnabled(mode is None and not ed.picture.developed)
-        ed.histogram.graph.setEnabled(mode in (None, "wb"))     # it drags two of the tone values
+        # it drags two of the tone values
+        ed.histogram.graph.setEnabled(mode in (None, "wb", "levels", "coloreq"))
         self.perspective_button.setVisible(mode != "perspective")
         self.perspective_box.setVisible(mode == "perspective")
         self.crop_button.setVisible(mode != "crop")
@@ -605,3 +619,5 @@ class ToolsPanel(QWidget):
         self.structure.put(e["structure"])
         for key, slider in self.channels.items():
             slider.put(e[key])
+        self.levels.update_from()
+        self.coloreq.update_from()

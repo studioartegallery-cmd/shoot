@@ -1,4 +1,4 @@
-# 1.3
+# 1.4
 """The .sht file (spec chapter 7): all edits and the history of one photo, as JSON. The photo is never touched. No Qt.
 The "raw" entry of the file names the photo, also when it is a JPEG, PNG, WebP or TIFF."""
 
@@ -11,12 +11,13 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from app.editor import VERSION
+from app.editor import VERSION, coloreq, levels
 
 log = logging.getLogger("shoot.editor")
 
 EXTENSION = ".sht"
-FORMAT, FORMAT_VERSION = "shoot-edit", 2      # 2: a file that uses a card profile; all others stay 1
+# 2: a file that uses a card profile; 3: one that uses RGB levels or the colour equalizer; all others stay 1
+FORMAT, FORMAT_VERSION = "shoot-edit", 3
 RAW_SUFFIXES = (".cr3", ".cr2", ".crw", ".dng", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
 
@@ -108,8 +109,12 @@ def matches(data, size, sha256):
 def document(raw, edits, history, last_export, created=None):
     now = datetime.now().isoformat(timespec="seconds")
     steps = history.get("steps", []) if isinstance(history, dict) else []
-    with_card = edits.get("card") or any((s.get("edits") or {}).get("card") for s in steps)
-    return {"format": FORMAT, "format_version": FORMAT_VERSION if with_card else 1, "shoot_version": VERSION, "raw": raw,
+    used = [edits] + [s.get("edits") or {} for s in steps]
+    version = 2 if any(e.get("card") for e in used) else 1
+    if any(e.get("levels") and levels.active(e["levels"]) or e.get("coloreq") and coloreq.active(e["coloreq"])
+           for e in used):
+        version = FORMAT_VERSION
+    return {"format": FORMAT, "format_version": version, "shoot_version": VERSION, "raw": raw,
             "created": created or now, "modified": now, "edits": copy.deepcopy(edits), "history": history,
             "last_export": copy.deepcopy(last_export)}
 

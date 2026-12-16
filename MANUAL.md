@@ -237,6 +237,11 @@ Optimizer off** in the camera.
 3. Double-click box **5** to switch it off if there is nothing white under it. Double-click again to switch it on.
 4. Move your lamps and watch the numbers.
 
+**Box size**, under the readings, makes the five boxes smaller or larger, from 1 to 10. 5 is the usual size, 1 is a
+fifth as wide and 10 twice as wide. Make them smaller when a box takes in something that is not white. The boxes stay
+where you put them; a double-click on the slider goes back to 5. Very small boxes see little of the live picture, so
+their numbers move a bit more.
+
 | Reading | Meaning |
 |---|---|
 | A number such as `+0.13` or `−0.10` | How much more or less light this box gets than the average, in stops |
@@ -277,7 +282,8 @@ While the editor is open, live view is off. Photos taken with the camera's butto
 | Right | The tools, the **Histogram** and **Reset all** |
 | Bottom | File name and whether it is saved, size, zoom, **Fit**, **Before / after** |
 
-Each box opens and closes with a click on its title. Every time you open the editor, the boxes on the right are all\nclosed; those on the left stay as you left them.
+Each box opens and closes with a click on its title. Every time you open the editor, the boxes on the right are all
+closed; those on the left stay as you left them.
 
 ### Looking at the photo
 
@@ -317,6 +323,7 @@ slider, **Manual distortion**.
 
 The same five boxes as in the shooting window, read from the RAW data. Open **Light sensor** and press
 **Show boxes**. Keep lens correction with **Vignetting** on, or the corners read darker than the light is.
+**Box size** works as in the shooting window; each of the two sensors remembers its own.
 
 Check the light **before cropping**, while the white margin or border is still in the picture. The boxes cannot
 go onto the frame.
@@ -411,6 +418,63 @@ corrects the exposure and tells you.
 **Exposure** (±3 EV), **Blacks**, **Contrast**, **Clarity**, **Structure**, and the exposure of **Red**, **Green** and
 **Blue** separately.
 
+### RGB levels
+
+Sets which tone becomes black, which white, and where the middle grey lies.
+
+![RGB levels](assets/manual/rgb-levels.jpg)
+
+Under the handles is the histogram of the picture. Drag the **black**, **grey** and **white** handles. Moving black or
+white takes grey along. A click alone moves nothing.
+
+| Control | What it does |
+|---|---|
+| **On**, **Reset** | Switches the tool off and on; puts all points back |
+| **RGB, linked channels** | One set of points for all three colours |
+| **RGB, independent channels** | A set each for **R**, **G** and **B**; choose with the three buttons |
+| **Black**, **Grey**, **White** (pick from the picture) | Press one, then click the picture or drag a rectangle over it. Right-click or Esc cancels |
+| **Auto** | Black and white at the darkest and lightest values of the picture, grey in the middle |
+| **Auto region** | The same, measured in a rectangle you drag |
+| **Preserve colours** (linked only) | How the colours are kept while the tones change. **Luminance** is the usual choice; **None** changes each colour on its own |
+
+On the graph, the wheel moves the nearest handle in small steps (Ctrl finer, Shift coarser), a double-click resets the
+points shown, and you can drag its lower edge to make it taller.
+
+### Colour equalizer
+
+Changes the **hue**, **saturation** or **brightness** of one colour and leaves the others: red, orange, yellow, green,
+cyan, blue, lavender and magenta.
+
+![The colour equalizer](assets/manual/colour-equalizer.jpg)
+
+Choose **Hue**, **Saturation** or **Brightness**, then drag a colour's point up or down. The wheel moves it in small
+steps (Ctrl finer, Shift coarser, Alt changes tab), and a double-click resets the curve shown. **Sliders** (or middle
+click, or Ctrl + click on the graph) shows one slider for each colour. The hue graph reaches 45° each way; the sliders
+go further.
+
+| Control | What it does |
+|---|---|
+| **On**, **Reset** | Switches the tool off and on; puts every setting back |
+| **Presets…** | Ready-made looks to start from |
+| **Adjust on picture** | Point at a colour on the photo and turn the wheel. Alt + wheel changes tab, hold **A** to zoom with the wheel, Esc ends |
+| **Node placement** | Moves all eight colours round the colour wheel, up to 23° either way |
+| **Pick node placement** | Click a colour on the photo and the nearest point moves onto it. While you point, a dashed line on the graph and a label show which point is nearest and how far off it is. Grey spots have no colour to place a point on |
+
+Under **Options**:
+
+| Option | What it does |
+|---|---|
+| **White level**, **Pick white level** | Brightness changes fade out above this level |
+| **Hue curve** | Below 1, each colour keeps more to itself; above 1, a change reaches further into its neighbours |
+| **Use guided filter** | Smooths the changes while keeping edges, so noise does not give blotches |
+| **Hue analysis radius**, **Effect radius** | How far the filter looks, to read a colour and to apply the change |
+| **Saturation threshold**, **Contrast** | How grey a colour may be before saturation and brightness leave it alone, and how sharp that limit is |
+| **Show weighting** | Shows which parts saturation and brightness can change: blue hardly, red fully |
+| **Show changes** | Shows what the chosen tab changes: red raised, blue lowered |
+
+Both tools are modelled on darktable's tools of the same kind, written anew. The same numbers do not give the same
+picture as in darktable, and there are no masks or blend modes.
+
 ### Histogram
 
 You can drag the editor's histogram sideways.
@@ -428,7 +492,8 @@ The wheel moves in small steps, a double click sets zero, Ctrl drags finely.
 ### Saving the edits
 
 **File > Save** (Ctrl + S) writes the `.sht` file next to the photo. Open the photo or the `.sht` file later and your
-edits are there. **Save As…** (Ctrl + Shift + S) makes a second version of the same photo under another name. Shoot
+edits are there. An edit file that uses **RGB levels** or the **Colour equalizer** cannot be read by an older copy of
+Shoot. **Save As…** (Ctrl + Shift + S) makes a second version of the same photo under another name. Shoot
 asks before it closes a photo with unsaved changes. If you moved the photo away from its `.sht`, Shoot asks where it
 is.
 
@@ -551,6 +616,10 @@ paths and camera details.
 | Ctrl + E | Export |
 | Ctrl + Z / Ctrl + Shift + Z | Undo / redo |
 | B | Before / after |
+| Wheel on the RGB levels or colour equalizer graph | Small steps; Ctrl finer, Shift coarser |
+| Alt + wheel (colour equalizer) | Next or previous tab |
+| Hold A (**Adjust on picture**) | The wheel zooms |
+| Esc (a picker, **Adjust on picture**) | End it |
 | Enter / Esc | Keep / cancel the open tool |
 | Arrow keys (perspective) | Move by 1 pixel; Shift: 10, Ctrl: 20 |
 | Backspace (colour card) | Remove the last point |

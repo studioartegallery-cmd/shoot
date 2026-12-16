@@ -1,4 +1,4 @@
-# 1.3
+# 1.4
 """The background threads of the editor (spec 5.5: the window never freezes).
 
 RenderThread owns the renderer: it opens files and renders the newest request of every slot (older ones are dropped, so
@@ -14,12 +14,13 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from app.analysis import histogram_of
-from app.editor import accel, card, colour, decode, export, lens, pipeline, sidecar, tuning
+from app.editor import accel, card, colour, decode, export, lens, levels, pipeline, sidecar, tuning
 
 log = logging.getLogger("shoot.editor")
 
 # the order in which waiting requests are served
-SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick", "card", "sensor")
+SLOTS = ("loupe", "detail", "base", "around", "before_detail", "before_base", "pick", "levels_measure", "card", "sensor",
+         "levels_hist", "eq_map")
 
 
 class Opened:
@@ -43,6 +44,8 @@ class RenderThread(QThread):
     failed = Signal(str)                    # a render went wrong
     card_done = Signal(object)              # the fit of a colour card: {"file", "token", "result" or "error"}
     sensor_done = Signal(object)            # the light sensor: {"file", "values", "bright", "dark"}
+    levels_done = Signal(object)            # RGB levels: {"file", "what", "rgb" or "histogram", ...}
+    eq_map_done = Signal(object)            # the colour equalizer's map of the picture
 
     def __init__(self, parent=None, backend=None):
         super().__init__(parent)
@@ -179,13 +182,33 @@ class RenderThread(QThread):
                 values, bright, dark = r.measure_boxes(job["edits"], job["boxes"])
                 self.sensor_done.emit({"file": job["file"], "values": values, "bright": bright, "dark": dark})
                 return
+            if slot in ("levels_hist", "levels_measure"):
+                z, rect = job.get("z"), job.get("rect")
+                if z is None:                       # the whole picture, small
+                    geo = r.geometry(job["edits"], job["variant"])
+                    z = min(1.0, 1000 / max(geo.out_w, geo.out_h))
+                rgb = r.levels_input(job["edits"], job["variant"], z, rect)
+                answer = {"file": job["file"], "what": job["what"]}
+                if job["what"] == "histogram":
+                    answer["histogram"] = levels.histograms(rgb) if len(rgb) else None
+                else:
+                    answer["rgb"] = rgb
+                self.levels_done.emit(answer)
+                return
+            if slot == "eq_map":
+                self.eq_map_done.emit(dict(r.eq_map(job["edits"], job["variant"]), file=job["file"]))
+                return
             t0 = time.perf_counter()
-            pixels = r.render(job["edits"], job["variant"], job["z"], job.get("rect"), colour.SRGB, 8,
-                              outside=job.get("outside", False))
+            show = job["edits"].get("_view")        # a picture that explains the colour equalizer
+            if show:
+                pixels = r.eq_view(job["edits"], job["variant"], job["z"], job.get("rect"), show)
+            else:
+                pixels = r.render(job["edits"], job["variant"], job["z"], job.get("rect"), colour.SRGB, 8,
+                                  outside=job.get("outside", False))
             shown = pixels if self._monitor is None else self._monitor(pixels)
             meta = dict(job["meta"], seconds=time.perf_counter() - t0)
             self.rendered.emit(RenderResult(slot, job["serial"], shown, meta))
-            if job.get("histogram"):
+            if job.get("histogram") and not show:
                 # a sample of about 300 000 pixels is enough for the graph and costs a few milliseconds, not 100
                 n = max(1, int(round((pixels.shape[0] * pixels.shape[1] / 300_000) ** 0.5)))
                 sample = pixels[::n, ::n]

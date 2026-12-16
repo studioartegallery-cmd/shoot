@@ -1,4 +1,4 @@
-# 1.7
+# 1.8
 """The light sensor of the live view: five small boxes that compare how much light falls where they are. No Qt.
 
 The boxes are placed on a white canvas. Each one gives the median brightness of its pixels, turned from the screen
@@ -15,7 +15,8 @@ the corners a little and the camera corrects only part of it: boxes equally far 
 Positions are (u, v) centres in full-picture coordinates (0 to 1), in the order top left, top right, bottom left, bottom
 right, middle. A reading needs the whole picture: the camera's magnified frame cannot be used.
 
-A side of a box is SIZE times the picture's longer side.
+A side of a box is SIZE times the picture's longer side, at the middle step of the "box size" setting (1 to 10,
+5 in the middle: a step is a fifth of SIZE, so 10 is twice as wide and 1 a fifth).
 
 The editor reads its boxes from the RAW data itself (app/editor/pipeline.py, measure_boxes) and hands the numbers over
 with set_values(); only the live view uses feed().
@@ -32,6 +33,8 @@ COUNT = 5
 MIDDLE = 4                      # the number (from 0) of the box that can be switched off
 DEFAULT_POSITIONS = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.5, 0.5))
 SIZE = 0.0315                   # side of a box as a part of the picture's longer side (30 px of a 960 px frame)
+SIZE_STEPS = (1, 10)            # the box size setting
+SIZE_DEFAULT = 5
 GOOD_STOPS = 0.15               # brightest to darkest: at most this is even
 SMOOTH_SECONDS = 0.4            # time constant of the smoothing
 CLIP_LEVEL = 250                # a pixel with a channel at least this is burnt out (of 255)
@@ -72,6 +75,14 @@ def valid_positions(value):
     return out
 
 
+def valid_size(value):
+    """The box size as a whole number from 1 to 10, or None when the value cannot be used."""
+    lo, hi = SIZE_STEPS
+    if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        return None
+    return value
+
+
 def measure(rgb, light=LIGHT):
     """(median light, too bright, too dark) of an (h, w, 3) uint8 array in RGB order, as the live frame shows it."""
     a = np.asarray(rgb).reshape(-1, 3)
@@ -102,8 +113,9 @@ class Reading:
 
 
 class LightSensor:
-    def __init__(self, positions=None, clock=time.monotonic, middle_on=True):
+    def __init__(self, positions=None, clock=time.monotonic, middle_on=True, size=SIZE_DEFAULT):
         self.middle_on = bool(middle_on)
+        self.size = valid_size(size) or SIZE_DEFAULT
         self.positions = valid_positions(positions) or [list(p) for p in DEFAULT_POSITIONS]
         self._clock = clock
         self.curve, self.light = CURVE_STOPS, LIGHT
@@ -125,15 +137,28 @@ class LightSensor:
 
     # ---- the boxes
 
-    @staticmethod
-    def half(aspect):
+    @property
+    def side(self):
+        """Side of a box as a part of the picture's longer side."""
+        return SIZE * self.size / SIZE_DEFAULT
+
+    def set_size(self, size):
+        """Another box size. The readings start again; the old ones stay shown until the next is there."""
+        size = valid_size(size)
+        if size is None or size == self.size:
+            return
+        self.size = size
+        self._values = [None] * COUNT
+
+    def half(self, aspect):
         """Half the width and height of a box in (u, v), for a picture with width / height = aspect: square in pixels."""
         long = max(aspect, 1.0)
-        return SIZE * long / aspect / 2.0, SIZE * long / 2.0
+        return self.side * long / aspect / 2.0, self.side * long / 2.0
 
     def box(self, i, aspect):
         """(u0, v0, u1, v1) of box i."""
         (u, v), (hu, hv) = self.positions[i], self.half(aspect)
+        u, v = min(max(u, hu), 1.0 - hu), min(max(v, hv), 1.0 - hv)     # a larger box at an edge stays inside
         return u - hu, v - hv, u + hu, v + hv
 
     def hit(self, u, v, aspect):
@@ -161,7 +186,7 @@ class LightSensor:
 
     def pixels(self, i, width, height):
         """(x, y, w, h) of box i in a frame of this size."""
-        side = max(4, int(round(SIZE * max(width, height))))
+        side = max(4, int(round(self.side * max(width, height))))
         u, v = self.positions[i]
         x = min(max(int(round(u * width - side / 2.0)), 0), width - side)
         y = min(max(int(round(v * height - side / 2.0)), 0), height - side)

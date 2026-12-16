@@ -1,4 +1,4 @@
-# 1.7
+# 1.8
 """The right sidebar (spec 6.8, 6.4, Phase 7): the histogram and the last shot.
 
 Histogram
@@ -217,6 +217,8 @@ class RightSidebar(QFrame):
         self.sensor_values, self.sensor_spread, self.sensor_note = (self.readout.values, self.readout.spread,
                                                                     self.readout.note)
         v.addWidget(self.readout)
+        self.size_slider = sensor_view.SizeSlider()
+        v.addWidget(self.size_slider)
         self.curve_label = QLabel("")
         self.curve_label.setObjectName("rowName")
         self.curve_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -367,6 +369,7 @@ class RightSidebar(QFrame):
 
     def set_calibrating(self, on):
         self.calibrate_button.setText("Cancel calibration" if on else "Calibrate")
+        self.size_slider.setEnabled(not on)
         self.sensor_button.setEnabled(not on)
 
     def show_sensor(self, reading, note=""):

@@ -1,4 +1,4 @@
-# 1.0
+# 1.1
 """For the film strip and the compare screen: which photos a folder holds, and the settings of one photo as short texts.
 No Qt."""
 
@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from app.editor import sidecar
+from app.editor import coloreq, levels, sidecar
 
 IG_RE = re.compile(r"_ig_(9x16|1x1)(_\d+)?$")
 
@@ -84,6 +84,8 @@ def settings(edits, shot, as_shot, size):
             ("R G B", "  ".join(f"{edits[c]:+.2f}" for c in ("red", "green", "blue"))),
             ("Lens corr.", "On" if edits["lens"]["on"] else "Off"),
             ("Colour card", card["name"] if card else "—"),
+            ("RGB levels", "On" if levels.active(edits["levels"]) else "—"),
+            ("Colour eq.", "On" if coloreq.active(edits["coloreq"]) else "—"),
             ("Rotation", f"{edits['rotation'] * 90}°"),
             ("Perspective", "On" if any(c is not None for c in edits["perspective"]["corners"]) else "Off"),
             ("Crop", "On" if edits["crop"]["rect"] else "Off"),

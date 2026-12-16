@@ -1,4 +1,4 @@
-# 1.7
+# 2.0
 """The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
 middle (a film strip under it; a click on another photo there puts it beside this one to compare), tools and
 histogram on the right, and its own status bar.
@@ -19,7 +19,7 @@ from PySide6.QtGui import QAction, QImage, QKeySequence
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenuBar, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from app.editor import card, export, geometry, history, params, recent, shots, sidecar, units
+from app.editor import card, coloreq, export, geometry, history, levels, params, recent, shots, sidecar, units
 from app.editor.ui import dialogs
 from app.editor.ui.canvas import DROP, Canvas, Layer, qimage_of
 from app.editor.ui.card_mode import CardMode
@@ -31,6 +31,7 @@ from app.editor.ui.guides import PerspectiveMode
 from app.editor.ui.metadata import MetadataPanel
 from app.editor.ui.navigator import Navigator
 from app.editor.ui.panels import ExportPanel, HistogramBox, HistoryPanel, StatusBar, set_on
+from app.editor.ui.tone_modes import EqMode, LevelsPickMode
 from app.editor.ui.tools import ToolsPanel
 from app.editor.ui.widgets import Section, button
 from app.editor.ui.workers import ExportThread, RenderThread
@@ -84,7 +85,7 @@ def label_for(tool, edits):
         return "Scale"
     if tool == "frame":
         return f"Frame {units.fmt_number(edits['frame']['width_mm'], 1)} mm" if edits["frame"]["on"] else "Frame off"
-    return {"lens": "Lens correction", "lens-amount": "Lens correction", "perspective": "Perspective",
+    return {"levels": "RGB levels", "coloreq": "Colour equalizer", "lens": "Lens correction", "lens-amount": "Lens correction", "perspective": "Perspective",
             "crop": "Crop"}.get(tool, tool.capitalize())
 
 
@@ -106,6 +107,8 @@ class EditorView(QWidget):
         self.worker.picked.connect(self._picked)
         self.worker.card_done.connect(self._card_done)
         self.worker.sensor_done.connect(self._sensor_done)
+        self.worker.levels_done.connect(self._levels_done)
+        self.worker.eq_map_done.connect(self._eq_map_done)
         self.worker.failed.connect(self.message)
         self.worker.start()
         self.exporter = None
@@ -138,6 +141,11 @@ class EditorView(QWidget):
         self._sensor_asked = None           # what the light sensor was last asked to read
         self._shot = None                   # shutter, aperture, ISO of the open photo (for compare)
         self.frame_pixels = 1
+        self.eq_view = None                 # "weight" or "change": the picture explains the colour equalizer
+        self.eq_map = None                  # hue and brightness of every place, for pointing at the picture
+        self._eq_map_asked = None
+        self._levels_asked = None           # what the histogram of RGB levels was made for
+        self._levels_wanted = None          # a picker or Auto that is waiting for its measurement
 
     # ================================================================ building
 
@@ -245,6 +253,7 @@ class EditorView(QWidget):
         self.sensor = SensorOverlay(Path(self.settings.path or SETTINGS_PATH).parent / "editor_light_sensor.json",
                                     self._sensor_changed, self._sensor_released)
         self.sensor_on = False
+        self.tools.sensor_size.put(self.sensor.sensor.size)
 
         self.status = StatusBar()
         self.status.fit_button.clicked.connect(self.canvas.fit)
@@ -258,6 +267,7 @@ class EditorView(QWidget):
         self.sections = {s.title: s for s in (*self.left_sections.values(), tools.lens_section, tools.rotate_section,
                                               tools.perspective_section, tools.crop_section, tools.scale_section,
                                               tools.frame_section, tools.card_section, tools.wb_section, tools.tone, tools.sensor_section,
+                                              tools.levels.section, tools.coloreq.section,
                                               self.histogram_section)}
         try:
             opened = set(json.loads(self.sections_path().read_text()))
@@ -283,6 +293,8 @@ class EditorView(QWidget):
     def _section_toggled(self, section):
         if section is self.tools.sensor_section and not section.is_open and self.sensor_on:
             self.set_sensor_on(False)                   # a closed box leaves nothing on the photo
+        if section in (self.tools.levels.section, self.tools.coloreq.section):
+            self._tone_box_toggled(section)
         self._share_left()
         try:
             path = self.sections_path()
@@ -479,6 +491,9 @@ class EditorView(QWidget):
         self.navigator.set_image(None)
         self.metadata.clear()
         self.histogram.set_data(None)
+        self.tools.levels.graph.set_histogram(None)
+        self.tools.coloreq.graph.set_marker(None)
+        self.tools.coloreq.graph.set_pinned(None)
         self.export_panel.set_done(False)
         if self.exporter is not None:
             self.export_panel.set_busy(True)
@@ -699,8 +714,12 @@ class EditorView(QWidget):
             self.show_loupe_at_corner(self.mode.pinned)
         self.canvas.update()
 
+    def _blocking_mode(self):
+        """A tool that holds an unfinished change is open."""
+        return self.mode is not None and not getattr(self.mode, "passive", False)
+
     def _move(self, move):
-        if self.history is None or self.mode is not None:
+        if self.history is None or self._blocking_mode():
             return
         if move():
             self.work = self.history.edits
@@ -745,10 +764,16 @@ class EditorView(QWidget):
         self.canvas.sensor = self.sensor if self.sensor_on else None
         set_on(self.tools.sensor_button, self.sensor_on)
         self.tools.sensor_readout.setVisible(self.sensor_on)
+        self.tools.sensor_size.setVisible(self.sensor_on)
         self.sensor.sensor.reset()
         self._sensor_asked = None
         self._show_sensor()
         self._ask_sensor()
+        self.canvas.update()
+
+    def set_sensor_size(self, size):
+        self.sensor.sensor.set_size(size)
+        self._sensor_changed()
         self.canvas.update()
 
     def _ask_sensor(self):
@@ -910,6 +935,7 @@ class EditorView(QWidget):
     def start_mode(self, name):
         if self.picture is None or self.mode is not None and self.mode.name == name:
             return
+        self.eq_view = None
         if name == "card" and self.picture.developed:
             return
         if self.mode is not None:
@@ -984,6 +1010,153 @@ class EditorView(QWidget):
         unit, res = self.settings.length_unit, self.settings.resolution_unit
         self.tools.crop_info.setText(units.fmt_size(geo.crop[2], geo.crop[3], geo.ppi, unit, res))
 
+    # ---- RGB levels and the colour equalizer
+
+    def _passive_mode(self, mode):
+        """Put a picker (or the equalizer's adjusting) on the picture."""
+        if self.mode is not None:
+            self.finish_mode(False)
+        self.set_before(False)
+        self.mode = mode
+        self.canvas.mode = mode
+        self.canvas.setFocus()
+        self._sync()
+
+    def toggle_levels_picker(self, which):
+        if self.picture is None:
+            return
+        if self.mode is not None and self.mode.name == "levels" and self.mode.which == which:
+            self.finish_mode(False)
+        else:
+            self._passive_mode(LevelsPickMode(self, which))
+
+    def toggle_eq_mode(self, what):
+        if self.picture is None:
+            return
+        if self.mode is not None and self.mode.name == "coloreq" and self.mode.what == what:
+            self.finish_mode(False)
+        else:
+            self._passive_mode(EqMode(self, what))
+
+    def levels_auto(self):
+        if self.picture is None:
+            return
+        self.levels_measure("auto", None)
+
+    def levels_measure(self, which, rect):
+        """which: 0, 1, 2 (a picker), "region" or "auto"; rect in pixels of the picture, or None for all of it."""
+        geo = self.geometry("final")
+        z = box = None
+        if rect is not None:
+            z = min(1.0, max(self.canvas.current_zoom(), 800.0 / max(geo.out_w, geo.out_h)))
+            x0, y0, x1, y1 = rect
+            box = (int(x0 * z), int(y0 * z), max(2, int(round((x1 - x0) * z))), max(2, int(round((y1 - y0) * z))))
+        self._levels_wanted = (which, self.tools.levels.used_channel())
+        self.worker.request("levels_measure", {"edits": copy.deepcopy(self.work), "variant": "final", "z": z,
+                                               "rect": box, "file": self._file, "what": "measure",
+                                               "ppi": self.settings.default_ppi})
+
+    def _levels_done(self, answer):
+        if answer["file"] != self._file or self.picture is None:
+            return
+        if answer["what"] == "histogram":
+            self.tools.levels.graph.set_histogram(answer["histogram"])
+            return
+        wanted, self._levels_wanted = self._levels_wanted, None
+        rgb = answer["rgb"]
+        if wanted is None or not len(rgb):
+            self.message("Nothing can be measured there.")
+            return
+        which, channel = wanted
+
+        def change(e):
+            lv = e["levels"]
+            if which in ("auto", "region"):
+                lv["points"] = levels.auto(lv, channel, rgb)
+            else:
+                lv["points"][channel] = levels.picked(lv, channel, which, rgb.mean(axis=0))
+            lv["on"] = True
+        label = {"auto": "Auto levels", "region": "Auto levels from a region"}.get(which)
+        self.apply("levels", label, change, merge=label is None)
+
+    def eq_marker(self, hue):
+        self.tools.coloreq.graph.set_marker(hue)
+
+    def eq_picked(self, what, box):
+        """box: (u0, v0, u1, v1) fractions of the picture, for the node placement or white level picker."""
+        data = self.eq_map
+        if data is None:
+            return
+        h, w = data["hue"].shape
+        x0, y0 = min(w - 1, int(box[0] * w)), min(h - 1, int(box[1] * h))
+        x1, y1 = max(x0 + 1, int(math.ceil(box[2] * w))), max(y0 + 1, int(math.ceil(box[3] * h)))
+        valid = data["valid"][y0:y1, x0:x1]
+        if not valid.any():
+            self.message("Nothing can be measured there.")
+            return
+        if what == "white":
+            top = float(data["y"][y0:y1, x0:x1][valid].max())
+            lo, hi = coloreq.OPTIONS["white"][1:3]
+            value = round(min(hi, max(lo, math.log2(max(top, 1e-6)))), 2)
+            self.apply("coloreq", "White level picked", lambda e: e["coloreq"].update(white=value), merge=False)
+            return
+        angle = np.radians(data["hue"][y0:y1, x0:x1][valid])
+        hue = math.degrees(math.atan2(np.sin(angle).mean(), np.cos(angle).mean())) % 360.0
+        lightness = max(float(data["y"][y0:y1, x0:x1][valid].mean()), 0.0) ** (1 / 3)
+        if data["chroma"][y0:y1, x0:x1][valid].mean() < coloreq.GREY * lightness:
+            self.message("That spot is grey: there is no colour to place a node on.")
+            return
+        self.tools.coloreq.graph.set_pinned(hue)
+        offset = (hue - coloreq.FIRST_HUE + 22.5) % 45.0 - 22.5          # from the nearest node's home
+        value = round(min(23.0, max(-23.0, offset)), 1)
+        self.apply("coloreq", "Node placement picked", lambda e: e["coloreq"].update(shift=value), merge=False)
+
+    def toggle_eq_view(self, what):
+        self.eq_view = None if self.eq_view == what else what
+        self.tools.update_from()
+        self.refresh()
+
+    def eq_tab_changed(self):
+        self.tools.coloreq.update_from()
+        self.refresh()
+        self.canvas.update()
+
+    def _tone_box_toggled(self, section):
+        if not section.is_open:
+            own = "levels" if section is self.tools.levels.section else "coloreq"
+            if self.mode is not None and self.mode.name == own:
+                self.finish_mode(False)
+            if own == "coloreq":
+                self.eq_view = None
+                self.tools.coloreq.graph.set_pinned(None)
+        if self.picture is not None:
+            self.tools.update_from()
+            self.refresh()
+
+    def _ask_tone_data(self):
+        """The histogram of RGB levels and the equalizer's map, while their boxes are open and when what they are
+        made from has changed."""
+        w = self.work
+        if self.tools.levels.section.is_open:
+            key = json.dumps({k: v for k, v in w.items() if k not in ("levels", "frame")}, sort_keys=True)
+            if key != self._levels_asked:
+                self._levels_asked = key
+                self.worker.request("levels_hist", {"edits": copy.deepcopy(w), "variant": "final", "file": self._file,
+                                                    "what": "histogram", "ppi": self.settings.default_ppi})
+        if self.tools.coloreq.section.is_open:
+            eq = w["coloreq"]
+            key = json.dumps([w[k] for k in ("lens", "rotation", "perspective", "crop", "scale", "wb", "card",
+                                             "exposure", "black")] + [eq["radius"], eq["filter"]], sort_keys=True)
+            if key != self._eq_map_asked:
+                self._eq_map_asked = key
+                self.tools.coloreq.graph.set_pinned(None)       # the colours of the picture have changed
+                self.worker.request("eq_map", {"edits": copy.deepcopy(w), "variant": "final", "file": self._file,
+                                               "ppi": self.settings.default_ppi})
+
+    def _eq_map_done(self, data):
+        if data["file"] == self._file and self.picture is not None:
+            self.eq_map = data
+
     def pick_white(self, rect):
         """rect: (x0, y0, x1, y1) in pixels of the picture on the screen."""
         geo = self.geometry("final")
@@ -1017,8 +1190,14 @@ class EditorView(QWidget):
         geo = self.geometry(variant)
         frame = self.work["frame"]
         self.canvas.set_picture_shape(geo.out_w, geo.out_h, geo.frame_px, frame["color"])
-        self._ask("base", self.work, geo, variant)
-        self._ask("detail", self.work, geo, variant)
+        shown = self.work
+        if self.eq_view and variant == "final":
+            tab = self.tools.coloreq.tab
+            shown = dict(self.work, _view="weight" if self.eq_view == "weight" else tab)
+        self._ask("base", shown, geo, variant)
+        self._ask("detail", shown, geo, variant)
+        if variant == "final":
+            self._ask_tone_data()
         self._ask_around(geo)
         self._ask_sensor()
         if self.canvas.split:
@@ -1100,7 +1279,7 @@ class EditorView(QWidget):
 
     def set_before(self, on):
         on = (bool(on) and self.picture is not None and self.compare.path is None
-              and (self.mode is None or self.mode.name == "wb"))
+              and (self.mode is None or self.mode.name == "wb" or not self._blocking_mode()))
         self.act_before.setChecked(on)
         set_on(self.status.before_button, on)
         if on == self.canvas.split:
@@ -1417,7 +1596,7 @@ class EditorView(QWidget):
     def _sync(self):
         """Everything on the screen follows the state."""
         ready = self.picture is not None and self.history is not None
-        busy_mode = self.mode is not None
+        busy_mode = self._blocking_mode() or (self.mode is not None and self.mode.name == "wb")
         self.tools.setEnabled(ready)
         self.export_panel.setEnabled(ready)
         self.reset_button.setEnabled(ready)

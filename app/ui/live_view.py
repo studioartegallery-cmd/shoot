@@ -1,4 +1,4 @@
-# 2.4
+# 2.5
 """The live image widget (spec 6.6, 6.7; Phase 2, 4, 6).
 
 Paints the frame itself, scaled to fit, aspect ratio kept, centred on grey. It scales by the size of the frame it
@@ -117,6 +117,11 @@ class LiveImageWidget(QWidget):
                 self.sensor_read.emit(None, "wait")
             else:
                 self._read_sensor()
+        self.update()
+
+    def sensor_resized(self):
+        """The boxes have another size: draw them and read them again."""
+        self._read_sensor()
         self.update()
 
     def _read_sensor(self, only=None):

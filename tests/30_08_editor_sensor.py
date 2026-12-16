@@ -19,6 +19,7 @@ import numpy as np                                                              
 from PySide6.QtCore import QPoint, Qt                                                     # noqa: E402
 from PySide6.QtTest import QTest                                                          # noqa: E402
 
+from app import lightsensor as ls                                              # noqa: E402
 from app.editor.ui.editor_view import EditorView                                          # noqa: E402
 from app.settings import Settings                                                         # noqa: E402
 
@@ -114,6 +115,25 @@ check("a crop moves the boxes with the picture: read again", not np.allclose(r.s
 view.apply("crop", "Crop off", lambda e: e["crop"].update(rect=None))
 read()
 
+size = tools.sensor_size
+check("box size: 5 is the usual size", size.isVisible() and size.slider.value() == 5 and sensor.side == ls.SIZE)
+places = [list(p) for p in sensor.positions]
+u0, v0, u1, v1 = sensor.box(1, 1.5)
+size.slider.setValue(1)
+idle(view, 0.6)
+a0, b0, a1, b1 = sensor.box(1, 1.5)
+check("... 1: a fifth as wide, read again", abs((a1 - a0) / (u1 - u0) - 0.2) < 1e-6 and sensor.reading is not None
+      and tools.sensor_readout.values[0].text() != "1:  -", (a1 - a0) / (u1 - u0))
+size.slider.setValue(10)
+idle(view, 0.6)
+view.grab().save(str(SHOTS / "editor_sensor_10.png"))
+check("... 10: twice as wide, the places kept, all inside the picture",
+      abs((sensor.box(1, 1.5)[2] - sensor.box(1, 1.5)[0]) / (u1 - u0) - 2.0) < 1e-6 and sensor.positions == places
+      and all(min(sensor.box(i, 1.5)) >= -1e-9 and max(sensor.box(i, 1.5)) <= 1 + 1e-9 for i in range(5)),
+      sensor.positions)
+check("... and remembered", json.loads((TMP / "editor_light_sensor.json").read_text())["size"] == 10)
+size.slider.setValue(5)
+idle(view, 0.4)
 tools.sensor_section.head.click()                        # close the box in the sidebar
 check("closing the box switches the sensor off: no boxes on the photo", view.canvas.sensor is None
       and not view.sensor_on and not tools.sensor_section.is_open)

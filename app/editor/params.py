@@ -1,4 +1,4 @@
-# 1.1
+# 1.2
 """The edits of one photo: a plain dictionary of JSON values (spec 7.2 "edits"). No Qt.
 
 Coordinates are fractions (0 to 1) of the full-resolution picture they belong to, never of a preview:
@@ -8,7 +8,7 @@ Coordinates are fractions (0 to 1) of the full-resolution picture they belong to
 import copy
 import math
 
-from app.editor import card
+from app.editor import card, coloreq, levels
 
 LENS_DEFAULT = {"on": True, "distortion": True, "vignetting": True, "tca": True, "distortion_amount": 100,
                 "vignetting_amount": 100, "profile": None, "manual": 0}
@@ -28,7 +28,7 @@ def defaults(lens_on=True, frame_on=True, frame_width_mm=20.0, frame_color="#fff
     frame = dict(FRAME_DEFAULT, on=bool(frame_on), width_mm=float(frame_width_mm), color=str(frame_color))
     return {"lens": lens, "rotation": 0, "perspective": copy.deepcopy(PERSPECTIVE_DEFAULT),
             "crop": dict(CROP_DEFAULT), "scale": dict(SCALE_DEFAULT), "frame": frame, "wb": dict(WB_DEFAULT),
-            "card": None,
+            "card": None, "levels": levels.defaults(), "coloreq": coloreq.defaults(),
             "exposure": 0.0, "red": 0.0, "green": 0.0, "blue": 0.0, "black": 0, "contrast": 0, "clarity": 0, "structure": 0}
 
 
@@ -139,6 +139,8 @@ def clean(data, base=None):
         out[k] = int(round(_num(data.get(k), out[k], -100, 100)))
     for k in CHANNELS:
         out[k] = round(float(_num(data.get(k), out[k], -2, 2)), 2)
+    out["levels"] = levels.clean(data.get("levels"), out["levels"])
+    out["coloreq"] = coloreq.clean(data.get("coloreq"), out["coloreq"])
     return out
 
 
@@ -156,6 +158,7 @@ def without_tone(edits):
     e = copy.deepcopy(edits)
     e["wb"] = dict(WB_DEFAULT)
     e["card"] = None
+    e["levels"], e["coloreq"] = levels.defaults(), coloreq.defaults()
     for k in TONES:
         e[k] = 0.0 if k == "exposure" or k in CHANNELS else 0
     return e

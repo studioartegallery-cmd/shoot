@@ -1,12 +1,13 @@
-# 1.0
+# 1.1
 """How the light sensor looks, shared by the live view (app/ui/live_view.py, app/ui/right_sidebar.py) and the editor
-(app/editor/ui/sensor.py): paint() draws the boxes on a picture, Readout lists their values."""
+(app/editor/ui/sensor.py): paint() draws the boxes on a picture, Readout lists their values, SizeSlider sets how
+large they are."""
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
-from app.lightsensor import COUNT, GOOD_STOPS, MIDDLE, box_text
+from app.lightsensor import COUNT, GOOD_STOPS, MIDDLE, SIZE_DEFAULT, SIZE_STEPS, box_text
 from app.ui import theme
 
 CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1))     # (row, column) of the boxes 1 to 5 in the readout
@@ -68,6 +69,72 @@ def _put(label, text, colour):
     style = f"color: {colour};"
     if label.styleSheet() != style:
         label.setStyleSheet(style)
+
+
+SLIDER_STYLE = f"""
+QSlider {{ background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; background: {theme.METER_TRACK}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 10px; margin: -6px 0; background: {theme.TEXT}; border: 1px solid
+    {theme.OVERLAY_DARK}; border-radius: 3px; }}
+QSlider::handle:horizontal:disabled {{ background: {theme.BUTTON_HOVER}; }}
+"""
+
+
+class _Slider(QSlider):
+    reset = Signal()
+
+    def wheelEvent(self, event):
+        event.ignore()                      # the wheel passing over the sidebar must not resize the boxes
+
+    def mouseDoubleClickEvent(self, event):
+        self.reset.emit()
+
+
+class SizeSlider(QWidget):
+    """"Box size" 1 to 10 in one line. changed(size) while it moves, committed(size) when the change is finished;
+    a double-click goes back to 5."""
+
+    changed = Signal(int)
+    committed = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("row")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(8, 0, 8, 0)
+        h.setSpacing(8)
+        name = QLabel("Box size")
+        name.setObjectName("rowName")
+        self.slider = _Slider(Qt.Orientation.Horizontal)
+        self.slider.setRange(*SIZE_STEPS)
+        self.slider.setPageStep(1)
+        self.slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)      # the arrow keys stay with the focus steps
+        self.slider.setStyleSheet(SLIDER_STYLE)
+        self.slider.setToolTip("How large the five boxes are (5 is the usual size). Double-click: back to 5.")
+        self.number = QLabel("")
+        self.number.setObjectName("rowValue")
+        self.number.setFixedWidth(22)
+        self.number.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        h.addWidget(name)
+        h.addWidget(self.slider, 1)
+        h.addWidget(self.number)
+        self.slider.valueChanged.connect(self._moved)
+        self.slider.sliderReleased.connect(lambda: self.committed.emit(self.slider.value()))
+        self.slider.reset.connect(lambda: self.slider.setValue(SIZE_DEFAULT))
+        self.put(SIZE_DEFAULT)
+
+    def put(self, size):
+        """Show a size without sending a signal."""
+        self.slider.blockSignals(True)
+        self.slider.setValue(size)
+        self.slider.blockSignals(False)
+        self.number.setText(str(size))
+
+    def _moved(self, size):
+        self.number.setText(str(size))
+        self.changed.emit(size)
+        if not self.slider.isSliderDown():          # a click beside the handle
+            self.committed.emit(size)
 
 
 class Readout(QWidget):
