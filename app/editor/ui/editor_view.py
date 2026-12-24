@@ -1,4 +1,4 @@
-# 2.0
+# 2.5
 """The editor screen (spec chapters 3 and 4): menu bar, navigator, history and export on the left, the image in the
 middle (a film strip under it; a click on another photo there puts it beside this one to compare), tools and
 histogram on the right, and its own status bar.
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenuB
 
 from app.editor import card, coloreq, export, geometry, history, levels, params, recent, shots, sidecar, units
 from app.editor.ui import dialogs
-from app.editor.ui.canvas import DROP, Canvas, Layer, qimage_of
+from app.editor.ui.canvas import DROP, MARGIN, Canvas, Layer, qimage_of
 from app.editor.ui.card_mode import CardMode
 from app.editor.ui.compare import Column, Compare
 from app.editor.ui.sensor import ADVICE, SensorOverlay
@@ -161,6 +161,7 @@ class EditorView(QWidget):
         v.addLayout(h, 1)
 
         self.canvas = Canvas()
+        self.canvas.ruler = self.ruler
         self.canvas.view_changed.connect(self._view_changed)
         self.canvas.zoom_changed.connect(self._update_status)
 
@@ -482,7 +483,7 @@ class EditorView(QWidget):
         self._reset_state()
         self._relocated = False
         self.canvas.mode = None
-        self.canvas.margin = 18
+        self.canvas.margin = MARGIN
         self.canvas.split = False
         self.canvas.message = ""
         self.canvas.clear()
@@ -651,7 +652,7 @@ class EditorView(QWidget):
         mine, theirs = [], self.compare.settings()
         if self.picture is not None and self.work is not None:
             geo = self.geometry("final")
-            mine = shots.settings(self.work, self._shot, self.as_shot(), (geo.out_w, geo.out_h))
+            mine = shots.settings(self.work, self._shot, self.as_shot(), geo.size)
         differing = set()
         if mine and theirs:
             differing = {a[0] for a, b in zip(mine, theirs) if a[1] != b[1]}
@@ -665,6 +666,15 @@ class EditorView(QWidget):
 
     def ruler_ppi(self):
         return self.geometry("final").ppi
+
+    def ruler(self):
+        """What the canvas's rulers need: the unit, the resolution and, in a tool that shows the picture before
+        cropping and scaling, how many of its pixels make one of the finished picture."""
+        geo = self.geometry("final")
+        factor, border = (1.0, 1.0), geo.frame_px if geo.inside else 0
+        if self._variant() == "nocrop":                 # no frame is drawn there
+            factor, border = (geo.crop[2] / geo.out_w, geo.crop[3] / geo.out_h), 0
+        return self.settings.length_unit, geo.ppi, factor, border
 
     def original_aspect(self):
         w, h = geometry.rotated_size(self.picture.W, self.picture.H, self.work["rotation"])
@@ -744,6 +754,8 @@ class EditorView(QWidget):
 
     def settings_changed(self):
         """The settings dialog was applied."""
+        self.canvas.update()
+        self.compare.canvas.update()            # the rulers: the length unit may have changed
         if self.picture is not None:
             self._asked.clear()
             self._sync()
@@ -981,8 +993,9 @@ class EditorView(QWidget):
         if mode.name == "card":
             self.worker.cancel("card")
         if mode.margin is not None:
-            self.canvas.margin = 18
+            self.canvas.margin = MARGIN
         if keep and mode.name == "perspective":
+            mode.keep()
             self._crop_to_guides()
             self.commit("perspective")
         elif keep and mode.name == "crop":
@@ -1569,8 +1582,10 @@ class EditorView(QWidget):
         s.file.setText(f"{self.shown_name()}{photo} — {state}")
         geo = self.geometry("final")
         unit, res = self.settings.length_unit, self.settings.resolution_unit
-        text = units.fmt_size(geo.out_w, geo.out_h, geo.ppi, unit, res)
-        if geo.frame_px:
+        text = units.fmt_size(*geo.size, geo.ppi, unit, res)
+        if geo.frame_px and geo.inside:
+            text += "   (frame included)"
+        elif geo.frame_px:
             fw, fh = geo.framed_size
             text += f"   (with frame {fw} × {fh} px)"
         s.size.setText(text)

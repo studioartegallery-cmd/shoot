@@ -1,4 +1,4 @@
-# 1.2
+# 1.3
 """The edits of one photo: a plain dictionary of JSON values (spec 7.2 "edits"). No Qt.
 
 Coordinates are fractions (0 to 1) of the full-resolution picture they belong to, never of a preview:
@@ -16,7 +16,8 @@ PERSPECTIVE_DEFAULT = {"guides_h": [None, None], "guides_v": [None, None], "corn
                        "real_size": None, "crop_to_guides": True}
 CROP_DEFAULT = {"rect": None, "ratio": "free"}
 SCALE_DEFAULT = {"width_mm": None, "height_mm": None, "ppi": None, "resample": True, "linked": True}
-FRAME_DEFAULT = {"on": True, "width_mm": 20.0, "color": "#ffffff"}
+# inside: the frame is part of the size set under Scale (the picture shrinks); off: it is added around that size
+FRAME_DEFAULT = {"on": True, "width_mm": 20.0, "color": "#ffffff", "inside": True}
 WB_DEFAULT = {"mode": "asshot", "temp": None, "tint": None}
 CHANNELS = ("red", "green", "blue")         # exposure of one colour of the finished picture, EV
 TONES = ("exposure", "black", "contrast", "clarity", "structure") + CHANNELS
@@ -118,6 +119,7 @@ def clean(data, base=None):
     if isinstance(frame, dict):
         d = out["frame"]
         merge_flags(d, frame, ("on",))
+        d["inside"] = frame.get("inside") is True         # a file from before this existed keeps its look
         d["width_mm"] = float(_num(frame.get("width_mm"), d["width_mm"], 0, 1000))
         c = frame.get("color")
         if isinstance(c, str) and len(c) == 7 and c[0] == "#" and all(ch in "0123456789abcdefABCDEF" for ch in c[1:]):

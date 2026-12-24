@@ -189,10 +189,32 @@ def main():
     smaller = ed.geometry().crop[2]
     shot(win, "03_crop")
     key(win, Qt.Key.Key_Escape)
-    check("dragging a corner makes the crop smaller; Esc forgets it", smaller < g.out_w and ed.geometry().crop[2]
-          == g.out_w, f"{smaller} {g.out_w}")
+    check("dragging a corner makes the crop smaller; Esc forgets it", smaller < g.crop[2] and ed.geometry().crop[2]
+          == g.crop[2], f"{smaller} {g.crop[2]}")
 
-    # sizes and units
+    # the frame inside and around the size, with nothing typed under Scale
+    def span():
+        g = ed.geometry("final")
+        k = 25.4 / g.ppi
+        start = -(ed.ruler()[3]) * k
+        left, right = -g.frame_px * k - start, (g.out_w + g.frame_px) * k - start       # as the ruler reads them
+        return left, right, g.crop[2] / 300 * 25.4
+
+    left, right, natural = span()
+    check("frame inside: the ruler reads 0 to the size", abs(left) < 0.2 and right <= natural + 0.2
+          and right > natural - 5, f"{left} {right} {natural}")
+    shot(win, "02b_frame_inside")
+    ed.tools.frame_inside.click()
+    idle(ed)
+    left, right, natural = span()
+    check("frame around: from -20 mm to the size + 20", abs(left + 20) < 0.2 and abs(right - natural - 20) < 0.2,
+          f"{left} {right} {natural}")
+    shot(win, "02c_frame_around")
+    ed.tools.frame_inside.click()
+    idle(ed)
+
+    # sizes and units (first with the frame added around the size)
+    ed.tools.frame_inside.click()
     ed.tools.width_box.setValue(300.0)
     g = ed.geometry()
     check("Width 300 mm: 3543 px, the height follows", (g.out_w, g.out_h) == (3543, 3543), f"{g.out_w}x{g.out_h}")
@@ -378,35 +400,56 @@ def main():
     ed.work["perspective"]["corners"] = good
     ed.work_changed()
     idle(ed)
-    ed.tools.real_w.setValue(600)
-    ed.tools.real_h.setValue(800)
     r = geometry.guide_rect(ed.work["perspective"])
-    g = ed.geometry("nocrop")
-    check("real size: the guides take the artwork's shape", abs((r[2] - r[0]) * g.canvas_w / ((r[3] - r[1])
-          * g.canvas_h) - 0.75) < 1e-3, str(r))
     ed.tools.perspective_ok.click()
     idle(ed)
     g = ed.geometry()
     check("OK with \"Crop to guides\": cropped to the artwork", ed.work["crop"]["rect"] == r
-          and abs(g.out_w / g.out_h - 0.75) < 0.002 and ed.history.steps[-1]["label"] == "Perspective",
-          f"{ed.work['crop']} {g.out_w}x{g.out_h}")
-    ed.tools.artwork_size.click()
-    g = ed.geometry()
-    check("Use artwork size: 7087 x 9449 px", (g.out_w, g.out_h) == (7087, 9449), f"{g.out_w}x{g.out_h}")
+          and ed.history.steps[-1]["label"] == "Perspective", f"{ed.work['crop']} {g.out_w}x{g.out_h}")
+    saved, steps = copy.deepcopy(ed.work["perspective"]), len(ed.history.steps)
+
+    def matrix_now():
+        g = ed.geometry("nocrop")
+        return geometry.perspective_matrix(ed.work["perspective"], g.canvas_w, g.canvas_h)[0]
+
+    bent = matrix_now()
     ed.tools.perspective_button.click()
-    check("opened again, guides and corners are there", ed.work["perspective"]["corners"][0] is not None
-          and ed.work["perspective"]["guides_h"][0] is not None)
-    y = c.to_widget(0, ed.work["perspective"]["guides_h"][0] * c.image_h).y()
-    start = QPoint(c.width() // 3, int(round(y)))
+    idle(ed)
+    pers = ed.work["perspective"]
+    check("opened again: no guides, the picture as it was", pers["guides_h"] == [None, None]
+          and pers["guides_v"] == [None, None] and abs(matrix_now() - bent).max() < 1e-9, str(pers))
+    ed.tools.perspective_ok.click()
+    idle(ed)
+    check("OK without touching anything changes nothing", ed.work["perspective"] == saved
+          and len(ed.history.steps) == steps, str(ed.work["perspective"]))
+    ed.apply("scale", None, lambda e: e["scale"].update(width_mm=1000.0, height_mm=None, linked=True))
+    idle(ed)
+    for tool in ("perspective", "crop"):
+        ed.start_mode(tool)
+        geo = ed.geometry("final")
+        across = geo.crop[2] / ed.ruler()[2][0] / ed.ruler()[1] * 25.4
+        across += 2 * geo.frame_px / geo.ppi * 25.4 if geo.inside else 0      # the rulers start inside the frame
+        check(f"{tool}: the rulers measure the size set under Scale", abs(across - 1000.0) < 0.5, f"{across}")
+        ed.finish_mode(False)
+    ed.tools.scale_reset.click()
+    idle(ed)
+    ed.tools.perspective_button.click()
+    ed.tools.place_guides.click()
+    idle(ed)
+    start = c.to_widget(c.image_w * 0.3, c.image_h * 0.1).toPoint()
+    end = start + QPoint(0, 80)
     QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=start)
-    QTest.mouseMove(c, QPoint(start.x(), 8))
-    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=QPoint(start.x(), 8))
-    check("a guide dragged back onto the ruler is removed", ed.work["perspective"]["guides_h"].count(None) == 1,
-          str(ed.work["perspective"]["guides_h"]))
-    QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=QPoint(start.x(), 8))
-    QTest.mouseMove(c, QPoint(start.x(), c.height() // 3))
-    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=QPoint(start.x(), c.height() // 3))
-    check("... and pulled out of the ruler again", None not in ed.work["perspective"]["guides_h"])
+    QTest.mouseMove(c, end)
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=end)
+    idle(ed)
+    check("a guide moves, the picture does not", ed.work["perspective"]["guides_h"][0] > 0.12
+          and abs(matrix_now() - bent).max() < 1e-9, str(ed.work["perspective"]["guides_h"]))
+    ed.tools.perspective_cancel.click()
+    ed.tools.perspective_button.click()
+    QTest.mousePress(c, Qt.MouseButton.LeftButton, pos=QPoint(c.width() // 3, 8))
+    QTest.mouseMove(c, QPoint(c.width() // 3, c.height() // 3))
+    QTest.mouseRelease(c, Qt.MouseButton.LeftButton, pos=QPoint(c.width() // 3, c.height() // 3))
+    check("nothing comes out of the ruler", ed.work["perspective"]["guides_h"] == [None, None])
     ed.tools.perspective_cancel.click()
     shot(win, "06_scaled")
 

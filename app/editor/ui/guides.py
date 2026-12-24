@@ -1,8 +1,11 @@
-# 1.1
-"""Perspective mode (spec 6.3): rulers, up to two horizontal and two vertical guides, the four target points where they
+# 1.3
+"""Perspective mode (spec 6.3): up to two horizontal and two vertical guides, the four target points where they
 cross, and putting the artwork's corners onto them while the picture bends: a click on a corner sends it to its
 crossing and opens a magnifying frame there, in which the arrow keys move the picture pixel by pixel. While a crossing
 is missing, a corner is dragged instead.
+
+The mode always opens without guides ("Place guides" shows them), and moving a guide never moves the picture: a corner
+that sits on a crossing is first held where it is. A click on a corner puts it on the new crossing.
 
 The mode works on the editor's working copy of the edits; OK keeps it, Esc throws it away."""
 
@@ -14,10 +17,10 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 
-from app.editor import geometry, units
+from app.editor import geometry
+from app.editor.ui.rulers import RULER
 from app.ui import theme
 
-RULER = 24                  # width of the rulers, logical pixels
 GUIDE_GRAB = 6
 SNAP = 12                   # screen pixels (spec 6.3.4)
 CLICK = 3                   # a press that moves less is not a drag
@@ -35,8 +38,38 @@ class PerspectiveMode:
         self.before = None          # (index, corner, last corner) as they were before the frame opened, for Esc
         self.last_corner = None
         self.mouse = None
+        self.entry = copy.deepcopy(self.pers)           # as saved, with its guides
+        start = self._held(self.pers)
+        start["guides_h"], start["guides_v"] = [None, None], [None, None]
+        self.start = copy.deepcopy(start)
+        editor.work["perspective"] = start
 
     # ---- helpers
+
+    @staticmethod
+    def _held(pers):
+        """A copy in which every corner on a crossing stays where it is when the guides move."""
+        new = copy.deepcopy(pers)
+        for i, corner in enumerate(new["corners"]):
+            if corner is not None and corner.get("d") is None:
+                target = geometry.guide_target(pers, i)
+                if target is not None:
+                    corner["d"] = list(target)
+        return new
+
+    def keep(self):
+        """Before OK: without guides placed, the saved ones stay; with nothing changed, everything stays."""
+        pers = self.pers
+        if any(v is not None for v in pers["guides_h"] + pers["guides_v"]):
+            return
+        flag = pers["crop_to_guides"]
+        if dict(pers, crop_to_guides=None) == dict(self.start, crop_to_guides=None):
+            new = copy.deepcopy(self.entry)
+        else:
+            new = copy.deepcopy(pers)
+            new["guides_h"], new["guides_v"] = list(self.entry["guides_h"]), list(self.entry["guides_v"])
+        new["crop_to_guides"] = flag
+        self.editor.work["perspective"] = new
 
     @property
     def pers(self):
@@ -89,29 +122,14 @@ class PerspectiveMode:
         return None if best is None else best[1:]
 
     def set_guide(self, kind, index, value):
-        new = copy.deepcopy(self.pers)
+        new = self._held(self.pers)
         new["guides_h" if kind == "h" else "guides_v"][index] = value
-        geo = self.editor.geometry("nocrop")
-        if value is not None:               # a removed guide stays removed, also with a real size entered
-            new = geometry.apply_real_size(new, geo.canvas_w, geo.canvas_h)
-        if not self._set_pers(new):
-            # the guides themselves may always move; only the bending waits for a usable position
-            self.editor.work["perspective"] = new
-            self._changed()
-
-    def place_guides(self):
-        new = copy.deepcopy(self.pers)
-        new["guides_h"], new["guides_v"] = [0.1, 0.9], [0.1, 0.9]
-        geo = self.editor.geometry("nocrop")
-        new = geometry.apply_real_size(new, geo.canvas_w, geo.canvas_h)
         self.editor.work["perspective"] = new
         self._changed()
 
-    def set_real_size(self, size):
-        new = copy.deepcopy(self.pers)
-        new["real_size"] = size
-        geo = self.editor.geometry("nocrop")
-        new = geometry.apply_real_size(new, geo.canvas_w, geo.canvas_h)
+    def place_guides(self):
+        new = self._held(self.pers)
+        new["guides_h"], new["guides_v"] = [0.1, 0.9], [0.1, 0.9]
         self.editor.work["perspective"] = new
         self._changed()
 
@@ -200,13 +218,6 @@ class PerspectiveMode:
         self.mouse = pos
         if self.click_in_frame(canvas, pos):
             return True
-        for kind, key, along, across in (("h", "guides_h", pos.y(), pos.x()), ("v", "guides_v", pos.x(), pos.y())):
-            if along < RULER <= across:                         # a new guide pulled out of a ruler
-                values = self.pers[key]
-                if None in values:
-                    self.close_frame()
-                    self.drag = ("guide", kind, values.index(None), None)
-                return True
         hit = self.guide_at(canvas, pos)
         if hit:
             self.drag = ("guide",) + hit + (pos,)               # moves only once the mouse does
@@ -284,15 +295,15 @@ class PerspectiveMode:
         if frame is not None and frame.contains(pos):
             canvas.setCursor(Qt.CursorShape.CrossCursor)
             return
-        if pos.y() < RULER or (hit and hit[0] == "h"):
+        if hit and hit[0] == "h":
             canvas.setCursor(Qt.CursorShape.SplitVCursor)
-        elif pos.x() < RULER or (hit and hit[0] == "v"):
+        elif hit and hit[0] == "v":
             canvas.setCursor(Qt.CursorShape.SplitHCursor)
         else:
             canvas.setCursor(Qt.CursorShape.CrossCursor)
         if self.pinned is not None:
             return                          # the open frame stays where it is
-        if pos.x() >= RULER and pos.y() >= RULER and not hit:
+        if not hit:
             self.editor.loupe_follow(pos)
         else:
             self.editor.loupe_hide()
@@ -355,61 +366,10 @@ class PerspectiveMode:
                 p.setBrush(QColor(theme.OVERLAY_LIGHT))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(c, 2.5, 2.5)
-        for corner in self.pers["corners"]:
-            if corner is not None and corner.get("d") is not None:
+        for corner, at_start in zip(self.pers["corners"], self.start["corners"]):
+            if corner is not None and corner.get("d") is not None and corner != at_start:
                 c = self._screen(canvas, *corner["d"])
                 for color, width in ((theme.OVERLAY_DARK, 4), (theme.OVERLAY_LIGHT, 2)):
                     p.setPen(QPen(QColor(color), width))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRect(QRectF(c.x() - 5, c.y() - 5, 10, 10))
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        self._rulers(p, canvas)
-
-    def _rulers(self, p, canvas):
-        """Rulers in the length unit of the settings, measured on the picture at its resolution."""
-        unit, ppi = self.editor.settings.length_unit, self.editor.ruler_ppi()
-        per_unit_px = units.to_mm(1.0, unit, ppi) / 25.4 * ppi          # picture pixels in one unit
-        screen = per_unit_px * canvas.current_zoom() / canvas.dpr()     # logical pixels in one unit
-        if screen <= 0:
-            return
-        step = 1.0
-        for candidate in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000):
-            step = candidate
-            if candidate * screen >= 64:
-                break
-        o = canvas.to_widget(0, 0)
-        small = p.font()
-        small.setPixelSize(11)
-        p.setFont(small)
-        for horizontal in (True, False):
-            length = canvas.width() if horizontal else canvas.height()
-            band = QRectF(0, 0, length, RULER) if horizontal else QRectF(0, 0, RULER, length)
-            p.fillRect(band, QColor(theme.PANEL))
-            start = o.x() if horizontal else o.y()
-            first = math.floor((RULER - start) / (step * screen))
-            last = math.ceil((length - start) / (step * screen))
-            for i in range(first, last + 1):
-                for k in range(5):
-                    at = start + (i + k / 5.0) * step * screen
-                    if at < RULER or at > length:
-                        continue
-                    size = 9 if k == 0 else 4
-                    p.setPen(QColor(theme.TEXT_DIM))
-                    if horizontal:
-                        p.drawLine(QPointF(at, RULER - size), QPointF(at, RULER))
-                    else:
-                        p.drawLine(QPointF(RULER - size, at), QPointF(RULER, at))
-                    if k == 0:
-                        label = units.fmt_number(i * step, 0)
-                        p.setPen(QColor(theme.TEXT))
-                        if horizontal:
-                            p.drawText(QPointF(at + 3, 12), label)
-                        else:
-                            p.save()
-                            p.translate(12, at - 3)
-                            p.rotate(-90)
-                            p.drawText(QPointF(0, 0), label)
-                            p.restore()
-        p.fillRect(QRectF(0, 0, RULER, RULER), QColor(theme.PANEL))
-        p.setPen(QColor(theme.TEXT_DIM))
-        p.drawText(QRectF(0, 0, RULER, RULER), Qt.AlignmentFlag.AlignCenter, unit)

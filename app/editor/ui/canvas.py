@@ -1,4 +1,4 @@
-# 1.5
+# 1.7
 """The image area of the editor (spec 4.1, 4.6, 4.7): the picture on neutral dark grey, zoom with the wheel up to 200 %,
 panning, the frame, the checkerboard where there is no picture, the Before / After split and the loupe.
 
@@ -11,6 +11,9 @@ What is drawn are "layers" rendered by the worker: a small one of the whole pict
 the visible part. A tool mode (perspective, crop, white-balance picker) may draw on top and take the mouse and keys;
 without one, the light sensor (app/editor/ui/sensor.py) may draw its boxes and take the drags on them.
 
+Rulers (app/editor/ui/rulers.py) run along the top and the left whatever tool is on; `ruler` tells their unit and the
+picture's resolution.
+
 On the compare screen there are two canvases; `navigated`, `panned` and `follow` keep their zoom the same and their
 places together."""
 
@@ -21,6 +24,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
+from app.editor.ui import rulers
 from app.ui import theme
 
 MAX_ZOOM = 2.0
@@ -28,6 +32,7 @@ MIN_OUT = 0.25                  # of Fit: how far a tool with `zoom_out` may ste
 WHEEL_STEP = 1.2
 SPLIT_GRAB = 9
 DROP = "drop"                   # wanted(): this slot is not needed
+MARGIN = 30                     # room around the picture at Fit, enough for the rulers
 
 
 class Layer:
@@ -74,7 +79,8 @@ class Canvas(QWidget):
         self.setMinimumSize(400, 300)
         self.image_w, self.image_h, self.frame_px = 1, 1, 0
         self.frame_color = QColor("#ffffff")
-        self.margin = 18
+        self.margin = MARGIN
+        self.ruler = None                   # () -> (length unit, pixels per inch of the picture)
         self.zoom = None                    # None = Fit
         self.center = QPointF(0.5, 0.5)     # the point of the picture in the middle, as fractions
         self.has_picture = False
@@ -311,6 +317,10 @@ class Canvas(QWidget):
             p.restore()
         elif self.sensor is not None:
             self.sensor.paint(p, self)
+        if self.ruler is not None:
+            p.save()
+            rulers.paint(p, self, *self.ruler())
+            p.restore()
         if self.loupe is not None:
             self._paint_loupe(p)
         if self.message:
@@ -341,8 +351,8 @@ class Canvas(QWidget):
         p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
         p.setPen(QPen(QColor(theme.OVERLAY_LIGHT), 1))
         p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
-        self._tag(p, "Before", x - 46, 24)
-        self._tag(p, "After", x + 42, 24)
+        self._tag(p, "Before", x - 46, rulers.RULER + 16)
+        self._tag(p, "After", x + 42, rulers.RULER + 16)
 
     def _tag(self, p, text, cx, cy):
         metrics = p.fontMetrics()
@@ -414,16 +424,20 @@ class Canvas(QWidget):
         if event.button() == Qt.MouseButton.RightButton and getattr(self.mode, "cancel_on_right", False):
             self.mode.editor.finish_mode(False)
             return
-        if event.button() == Qt.MouseButton.LeftButton and self.mode is not None and self.mode.press(self, pos):
+        on_ruler = self._on_ruler(pos)                  # no tool starts anything there
+        if event.button() == Qt.MouseButton.LeftButton and not on_ruler and self.mode is not None and self.mode.press(self, pos):
             self._drag = ("mode",)
             return
-        if (event.button() == Qt.MouseButton.LeftButton and self.mode is None and self.sensor is not None
+        if (event.button() == Qt.MouseButton.LeftButton and not on_ruler and self.mode is None and self.sensor is not None
                 and self.sensor.press(self, pos)):
             self._drag = ("sensor",)
             return
         if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton) and self.zoom is not None:
             self._drag = ("pan", pos, QPointF(self.center))
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _on_ruler(self, pos):
+        return self.ruler is not None and (pos.x() < rulers.RULER or pos.y() < rulers.RULER)
 
     def mouseDoubleClickEvent(self, event):
         if (event.button() == Qt.MouseButton.LeftButton and self.has_picture and self.mode is None
@@ -440,6 +454,10 @@ class Canvas(QWidget):
         if self._drag is None:
             if self.split and abs(pos.x() - self.split_at * self.width()) <= SPLIT_GRAB:
                 self.setCursor(Qt.CursorShape.SplitHCursor)
+            elif self._on_ruler(pos):
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+                if self.mode is not None:
+                    self.mode.leave(self)               # a magnifier that follows the mouse goes away
             elif self.mode is not None:
                 self.mode.hover(self, pos)
             elif self.sensor is not None and self.sensor.over(self, pos):

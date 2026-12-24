@@ -1,4 +1,4 @@
-# 1.8
+# 1.9
 """The control box under the live image (spec 6.3, Phase 4). Only drawing and signals: the behaviour is in
 app/control.py. refresh(view) takes the plain data of ControlLogic.view().
 
@@ -19,6 +19,8 @@ for a camera that cannot do them (app/cameras.py).
 Rev 1.6: zoom levels. 1:1 works on every camera (on screen where the camera has no magnified view); only AFp can be
 disabled.
 Rev 1.7: the AF / MF state is shown as AM (assisted manual) / MF and its key is M; F is the AF button's key.
+
+Rev 1.9: Show grid, after AFp (signal grid_toggled): the lines on the live image. It works without a camera too.
 
 A drop-down only emits `chosen` when the user chooses (QComboBox.activated); redrawing it from the state never does,
 so the state can never send a set command back to the camera.
@@ -138,6 +140,7 @@ class ControlBox(QFrame):
     zoom_fit = Signal()
     zoom_1to1 = Signal()
     toggle_marker = Signal()
+    grid_toggled = Signal(bool)
     reset = Signal()
 
     def __init__(self, parent=None):
@@ -203,12 +206,23 @@ class ControlBox(QFrame):
         bottom.addWidget(self.fit_button)
         bottom.addWidget(self.one_button)
         bottom.addWidget(self.marker_button)
+        self.grid_button = self._button("Show grid", "Lines to square the camera to the artwork (drag them; "
+                                        "double-click one to put them back)", "viewBtn")
+        self.grid_button.setCheckable(True)
+        self.grid_button.toggled.connect(self._grid_toggled)
+        bottom.addWidget(self.grid_button)
         bottom.addStretch(1)
         bottom.addSpacing(24)
         self.reset_button = self._button("RESET", "Reset the camera connection", "reset")
         self.reset_button.clicked.connect(self.reset.emit)
         bottom.addWidget(self.reset_button)
         layout.addLayout(bottom)
+
+    def _grid_toggled(self, on):
+        self.grid_button.setProperty("on", on)
+        self.grid_button.style().unpolish(self.grid_button)
+        self.grid_button.style().polish(self.grid_button)
+        self.grid_toggled.emit(on)
 
     def _button(self, text, tip, name=None):
         b = QPushButton(text)

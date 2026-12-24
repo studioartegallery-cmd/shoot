@@ -28,6 +28,7 @@ def units_and_scale():
     check("every length unit converts there and back exactly; ppcm too",
           abs(units.ppi_from(units.ppi_to(300, "ppcm"), "ppcm") - 300) < 1e-9)
     e = params.defaults()
+    e["frame"]["inside"] = False
     e["scale"].update(width_mm=600.0, height_mm=800.0, ppi=300.0)
     g = geometry.Geometry(3000, 4000, e)
     check("600 x 800 mm at 300 ppi = 7087 x 9449 px", (g.out_w, g.out_h) == (7087, 9449), f"{g.out_w}x{g.out_h}")
@@ -42,6 +43,23 @@ def units_and_scale():
     g = geometry.Geometry(3000, 2000, e)
     check("resample off: the pixels stay, the resolution follows", (g.out_w, g.out_h) == (3000, 2000)
           and abs(g.ppi - 127.0) < 0.01, f"{g.out_w}x{g.out_h} {g.ppi}")
+    paper = params.defaults()                                   # the frame inside the size: 380 x 565 mm with 20 mm
+    paper["scale"].update(width_mm=380.0, height_mm=565.0, linked=False, ppi=300.0)
+    g = geometry.Geometry(3000, 4000, paper)
+    check("frame inside: the whole is the typed size", all(abs(px / 300 * 25.4 - mm) < 0.2 for px, mm in
+          zip(g.framed_size, (380, 565))) and g.size == g.framed_size, str(g.framed_size))
+    paper["scale"].update(resample=False, height_mm=None, linked=True)
+    g = geometry.Geometry(3000, 4000, paper)
+    check("frame inside, resample off: the photo's pixels, the whole is 380 mm", (g.out_w, g.out_h) == (3000, 4000)
+          and abs(g.framed_size[0] / g.ppi * 25.4 - 380) < 0.2, f"{g.framed_size} {g.ppi}")
+    g = geometry.Geometry(3000, 4000, params.defaults())
+    for w, h in ((3000, 4000), (4000, 3000), (2000, 2000)):
+        g = geometry.Geometry(w, h, params.defaults())
+        fw, fh = g.framed_size
+        check(f"frame inside, no size typed, {w} x {h}: the whole stays within it", fw <= w + 1 and fh <= h + 1
+              and (abs(fw - w) <= 1 or abs(fh - h) <= 1) and abs(g.out_w / g.out_h - w / h) < 0.001, f"{fw}x{fh}")
+    old = params.clean({"frame": {"on": True, "width_mm": 20.0, "color": "#ffffff"}})
+    check("an edit file from before keeps the frame outside", old["frame"]["inside"] is False)
     check("no scaling: the pixels and the default resolution", geometry.scaled_size(3000, 2000, params.SCALE_DEFAULT,
           300.0) == (3000, 2000, 300.0))
     pers = dict(params.PERSPECTIVE_DEFAULT, guides_h=[0.1, 0.9], guides_v=[0.2, 0.8], real_size=[600, 800])

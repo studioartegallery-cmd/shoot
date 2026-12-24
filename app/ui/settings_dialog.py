@@ -1,4 +1,4 @@
-# 2.0
+# 2.1
 """The settings dialog (spec chapter 10, Phase 8). Modal, opened by the gear button or Ctrl + ,.
 
 Sections
@@ -121,6 +121,9 @@ class SettingsDialog(QDialog):
         target = QLabel("Internal RAM (fixed in this version)")
         target.setObjectName("rowName")
         form.addRow("Capture target", target)
+        self.remind_box = QCheckBox("Remind me to switch off the camera when Shoot closes")
+        self.remind_box.setChecked(settings.remind_camera_off)
+        form.addRow("", self.remind_box)
         self.af_combo = QComboBox()
         info = camera.afmethod() if camera.connected else None
         if info:
@@ -268,6 +271,7 @@ class SettingsDialog(QDialog):
         s.open_after_shot = self.open_box.isChecked()
         s.file_name_pattern = self.pattern_edit.text()
         s.save_jpeg = self.jpeg_box.isChecked()
+        s.remind_camera_off = self.remind_box.isChecked()
         s.live_view_on_connect = self.live_box.isChecked()
         s.live_view_fps = int(self.fps_combo.currentData())
         return s

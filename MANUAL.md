@@ -115,6 +115,10 @@ The button next to the focus steps shows **AM** or **MF** (key **M**). The only 
 
 ### The AF point
 
+**Show grid** (under the picture) lays two horizontal and two vertical lines over the live picture, to help you set the
+camera square to the artwork. Drag a line to where an edge should be; double-click one to put all four back. The lines
+stay where they are on the screen when you zoom.
+
 **Click on the live picture** to put the autofocus point there. **AFp** shows or hides the marker. While it is hidden,
 clicks do nothing, so you cannot move the point by accident.
 
@@ -180,7 +184,8 @@ SHOOT is greyed out while live view is off, or while a shot or autofocus is runn
 
 > Pressing **RESET** right after a shot can leave that photo unsaved. Wait for **Saved** first.
 
-When you close Shoot with the camera connected, a desktop message reminds you to switch the camera off.
+When you close Shoot with the camera connected, a desktop message reminds you to switch the camera off. You can turn
+this off in Settings.
 
 ## 7. Where your photos go
 
@@ -330,6 +335,8 @@ go onto the frame.
 
 ## 12. Geometry: perspective, crop, size, frame
 
+Rulers along the top and the left of the picture are there with every tool. They measure the size set under Scale.
+
 While **Perspective**, **Crop** or calibrating a colour card is open, the other tools wait. **OK** (Enter) keeps the
 change, **Cancel** (Esc) throws it away.
 
@@ -340,8 +347,8 @@ Makes an artwork that was photographed slightly askew a true rectangle again.
 ![Perspective with its guides](assets/manual/perspective.jpg)
 
 1. Open **Perspective**.
-2. Drag two guides out of the top ruler and two out of the left one, to where the edges of the artwork should be.
-   **Place guides** puts all four 10 % from the edges. Drag a guide back into its ruler to remove it.
+2. Press **Place guides**: four guides appear, 10 % from the edges. Drag them to where the edges of the artwork should
+   be. Moving a guide does not change the picture. Drag a guide into a ruler to remove it.
 3. Click near a corner of the artwork. The corner jumps to the circle where the guides cross, and a magnified frame
    opens.
 4. Move the picture with the arrow keys until the corner sits exactly on the lines (one pixel; Shift: 10, Ctrl: 20),
@@ -350,9 +357,10 @@ Makes an artwork that was photographed slightly askew a true rectangle again.
 
 | Option | What it does |
 |---|---|
-| **Real size of the artwork** | Type the width and height to give the result the right proportions |
 | **Crop to guides** | Cuts the photo at the guides |
 | **Reset perspective** | Forgets the corners |
+
+Perspective always opens without guides; the correction made before stays.
 
 If a corner is pushed outside the picture, turn the mouse wheel to step back, then click on it. **Parts without
 picture** in the status line means some places are empty; an export fills them with the frame colour.
@@ -362,7 +370,7 @@ picture** in the status line means some places are empty; an export fills them w
 ![The crop tool](assets/manual/crop.jpg)
 
 Drag a corner or side to resize, drag inside to move, drag outside to draw a new rectangle. **Ratio** offers Free,
-Original, 1:1, 4:5, 3:2, 2:3, 16:9, and **Artwork** if you entered its real size. **Reset crop** takes the whole photo
+Original, 1:1, 4:5, 3:2, 2:3, and 16:9. **Reset crop** takes the whole photo
 again.
 
 ### Scale
@@ -375,12 +383,20 @@ Sets the size of the exported picture, in the unit chosen in Settings.
 | Chain button | Keeps the proportions. Unlinked, the picture is stretched |
 | **Resolution** | Pixels per inch or per centimetre |
 | **Resample** | On: the pixels change. Off: only the printed size and resolution change |
-| **Use artwork size** | Takes the real size typed in Perspective |
 | **Reset scale** | Back to the photo's own size |
 
 ### Frame
 
 A border around the picture. Switch it **On**, set its **Width** and **Colour**.
+
+**Inside the Scale size** decides how the border counts:
+
+| | With a 20 mm frame and a size of 380 mm wide |
+|---|---|
+| Ticked | The whole is 380 mm wide and the picture shrinks to 340 mm. The rulers start at the frame's edge |
+| Unticked | The picture is 380 mm wide and the frame is added around it: 420 mm in all |
+
+It is ticked for new photos. Untick it for a picture that needs its full size, such as a canvas.
 
 ## 13. Colour and tone
 
@@ -549,6 +565,7 @@ Press the **gear** (Ctrl + ,), or in the editor **File > Settings…**.
 | **Open every photo in the editor** | Hand each new photo to that editor | On |
 | **Start live view when the camera connects** | From the next start | On |
 | **Frame rate** | 30 or 15 frames per second | 30 |
+| **Remind me to switch off the camera** | A desktop message when Shoot closes | On |
 | **AF method** | How the camera focuses. Live and LiveSpotAF follow the AF point best | The camera's |
 | **Set the camera clock** | Sets it from the computer, at once | |
 

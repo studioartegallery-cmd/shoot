@@ -203,7 +203,7 @@ open the editor.
 New edits of a RAW photo start with lens correction and a white frame on; both can be turned off, and Settings holds
 these starting values. In a session folder exports go next to the photo, otherwise into an `export` folder beside it.
 
-In **perspective**, pull the guides out of the rulers onto the edges of the artwork. With the two guides of a corner
+In **perspective**, press **Place guides** and drag the guides onto the edges of the artwork. With the two guides of a corner
 in place, click near the corner: a magnified frame opens, and the arrow keys move the picture one pixel at a time
 (Shift: 10, Ctrl: 20). Enter keeps it, Esc takes it back.
 

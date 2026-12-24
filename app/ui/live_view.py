@@ -1,4 +1,4 @@
-# 2.5
+# 2.6
 """The live image widget (spec 6.6, 6.7; Phase 2, 4, 6).
 
 Paints the frame itself, scaled to fit, aspect ratio kept, centred on grey. It scales by the size of the frame it
@@ -26,6 +26,10 @@ Rev 2.3: the light sensor (app/lightsensor.py). set_sensor() puts its five boxes
 the mouse (a press inside a box does not reach the gestures). They are read from every frame of the whole picture and
 the reading goes out with sensor_read; sensor_moved says a box was let go. A double-click on the middle box switches it
 off (drawn faint and dashed) or on again, also reported with sensor_moved.
+
+Rev 2.6: the grid (set_grid), two horizontal and two vertical lines across the picture, to square the camera to the
+artwork. They stay put on the screen at every zoom. Each is dragged with the mouse (a press on a line does not reach
+the gestures); a double-click on one puts all four back.
 """
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -41,6 +45,8 @@ from app.ui.right_sidebar import qimage_rgb
 MARKER_GAP = 4.0            # pixels: the marker is a cross with an empty middle
 MARKER_ARM = 13.0
 HANDLE_SIZE = 9.0
+GRID_LINES = (0.1, 0.9)     # where the grid's lines start, as fractions of the picture (the same as perspective's guides)
+GRID_GRAB = 5
 
 
 class LiveImageWidget(QWidget):
@@ -58,6 +64,10 @@ class LiveImageWidget(QWidget):
         self.gestures = None
         self._sensor = None         # app.lightsensor.LightSensor while the light sensor is on
         self._drag = None           # (box number, du, dv) while a sensor box is dragged
+        self._grid_on = False
+        self._grid = {"h": list(GRID_LINES), "v": list(GRID_LINES)}
+        self._grid_drag = None      # ("h" or "v", line number) while a grid line is dragged
+        self.setMouseTracking(True)         # the cursor shows that a grid line can be dragged
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(320, 213)
         self.setAutoFillBackground(False)
@@ -107,6 +117,13 @@ class LiveImageWidget(QWidget):
         if text != self._distance:
             self._distance = text
             self.update()
+
+    def set_grid(self, on):
+        """Show or hide the grid. The lines stay where they were left."""
+        self._grid_on, self._grid_drag = on, None
+        if not on:
+            self.unsetCursor()
+        self.update()
 
     def set_sensor(self, sensor):
         """Put the light sensor's boxes on the picture, or take them away (None)."""
@@ -226,10 +243,34 @@ class LiveImageWidget(QWidget):
         self._read_sensor(only=i)
         self.update()
 
+    def _grid_at(self, x, y):
+        """("h" or "v", line number) of the grid line under the pixel (x, y), or None."""
+        rect = self.image_rect()
+        if not self._grid_on or self._dimmed or rect is None or not rect.contains(QPointF(x, y)):
+            return None
+        near = [(abs(y - rect.y() - f * rect.height()), "h", i) for i, f in enumerate(self._grid["h"])]
+        near += [(abs(x - rect.x() - f * rect.width()), "v", i) for i, f in enumerate(self._grid["v"])]
+        distance, kind, i = min(near)
+        return (kind, i) if distance <= GRID_GRAB else None
+
+    def _drag_grid(self, x, y):
+        rect = self.image_rect()
+        if rect is None:
+            return
+        kind, i = self._grid_drag
+        f = (y - rect.y()) / rect.height() if kind == "h" else (x - rect.x()) / rect.width()
+        self._grid[kind][i] = g.clamp(f, 0.0, 1.0)
+        self.update()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._grab_sensor(event.position().x(), event.position().y()):
             super().mousePressEvent(event)
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grid_drag = self._grid_at(event.position().x(), event.position().y())
+            if self._grid_drag is not None:
+                super().mousePressEvent(event)
+                return
         if event.button() == Qt.MouseButton.LeftButton and self.gestures is not None:
             ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
             self.gestures.press(event.position().x(), event.position().y(), ctrl)
@@ -245,12 +286,26 @@ class LiveImageWidget(QWidget):
                 self.sensor_moved.emit()
                 self.update()
                 return
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self._grid_at(event.position().x(), event.position().y()) is not None):
+            self._grid, self._grid_drag = {"h": list(GRID_LINES), "v": list(GRID_LINES)}, None
+            self.update()
+            return
         super().mouseDoubleClickEvent(event)            # anywhere else: an ordinary press, as before
 
     def mouseMoveEvent(self, event):
         if self._drag is not None:
             self._drag_sensor(event.position().x(), event.position().y())
             return
+        if self._grid_drag is not None:
+            self._drag_grid(event.position().x(), event.position().y())
+            return
+        if not event.buttons():
+            line = self._grid_at(event.position().x(), event.position().y())
+            if line is None:
+                self.unsetCursor()
+            else:
+                self.setCursor(Qt.CursorShape.SplitVCursor if line[0] == "h" else Qt.CursorShape.SplitHCursor)
         if self.gestures is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.gestures.move(event.position().x(), event.position().y())
             self.update()
@@ -260,6 +315,10 @@ class LiveImageWidget(QWidget):
             self._drag_sensor(event.position().x(), event.position().y())
             self._drag = None
             self.sensor_moved.emit()
+            return
+        if self._grid_drag is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_grid(event.position().x(), event.position().y())
+            self._grid_drag = None
             return
         if event.button() == Qt.MouseButton.LeftButton and self.gestures is not None:
             self.gestures.release(event.position().x(), event.position().y())
@@ -287,6 +346,7 @@ class LiveImageWidget(QWidget):
         if self._dimmed:
             painter.fillRect(rect, QColor(0, 0, 0, 140))
         else:
+            self._paint_grid(painter, rect)
             self._paint_marks(painter, rect)
             self._paint_sensor(painter, rect)
             self._paint_corner(painter, rect)
@@ -342,6 +402,18 @@ class LiveImageWidget(QWidget):
         if view.marker_visible:
             x, y = self.to_widget(*view.af)
             self._stroke(painter, lambda: self._cross(painter, x, y))
+        painter.restore()
+
+    def _paint_grid(self, painter, rect):
+        if not self._grid_on:
+            return
+        painter.save()
+        lines = [(QPointF(rect.left(), rect.y() + f * rect.height()), QPointF(rect.right(), rect.y() + f * rect.height()))
+                 for f in self._grid["h"]]
+        lines += [(QPointF(rect.x() + f * rect.width(), rect.top()), QPointF(rect.x() + f * rect.width(), rect.bottom()))
+                  for f in self._grid["v"]]
+        for a, b in lines:
+            self._stroke(painter, lambda: painter.drawLine(a, b))
         painter.restore()
 
     def _paint_sensor(self, painter, rect):

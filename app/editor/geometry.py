@@ -1,4 +1,4 @@
-# 1.0
+# 1.2
 """Geometry of the editor (spec 5.3 step 5, 6.2 to 6.6): 90-degree rotation, four-point perspective, crop, scale and
 frame, all folded into one 3x3 matrix so the picture is resampled only once. No Qt.
 
@@ -235,9 +235,10 @@ class Geometry:
         else:
             x0, y0, x1, y1 = 0, 0, cw, ch
         self.crop = (x0, y0, x1 - x0, y1 - y0)
-        self.out_w, self.out_h, self.ppi = scaled_size(x1 - x0, y1 - y0, edits["scale"] if variant == "final" else None,
-                                                       default_ppi)
         frame = edits["frame"]
+        self.inside = variant == "final" and frame["on"] and bool(frame.get("inside"))
+        self.out_w, self.out_h, self.ppi = scaled_size(x1 - x0, y1 - y0, edits["scale"] if variant == "final" else None,
+                                                       default_ppi, frame["width_mm"] if self.inside else 0.0)
         self.frame_px = (int(round(units.mm_to_px(frame["width_mm"], self.ppi)))
                          if variant == "final" and frame["on"] else 0)
         self.frame_px = min(self.frame_px, MAX_OUTPUT_SIDE // 4)
@@ -245,6 +246,11 @@ class Geometry:
     @property
     def framed_size(self):
         return self.out_w + 2 * self.frame_px, self.out_h + 2 * self.frame_px
+
+    @property
+    def size(self):
+        """The size Scale shows and sets: with the frame when the frame is inside it."""
+        return self.framed_size if self.inside else (self.out_w, self.out_h)
 
     def out_to_base(self):
         """3x3: output pixel coordinates -> base coordinates."""
@@ -258,18 +264,34 @@ class Geometry:
         return self.out_to_base() @ T
 
 
-def scaled_size(cw, ch, scale, default_ppi):
+def scaled_size(cw, ch, scale, default_ppi, border_mm=0.0):
     """Output pixels and resolution for a cropped picture of cw x ch pixels (spec 6.5).
 
     resample on: pixels = physical size x resolution. resample off: the pixels stay, the resolution follows from the
-    size. With linked sides the width decides and the height follows the crop's shape."""
+    size. With linked sides the width decides and the height follows the crop's shape.
+
+    border_mm: a frame on each side that the size includes, so the picture shrinks. Without a typed size the whole stays
+    within the size the picture had on its own (one side may come out a little smaller: the shape is kept)."""
     ppi = float(default_ppi)
     if not scale:
-        return int(cw), int(ch), ppi
+        if not border_mm:
+            return int(cw), int(ch), ppi
+        scale = {}
     if scale.get("ppi"):
         ppi = float(scale["ppi"])
     w_mm, h_mm = scale.get("width_mm"), scale.get("height_mm")
     linked = scale.get("linked", True)
+    if border_mm:
+        natural = not w_mm and not h_mm
+        if natural:
+            w_mm, h_mm = cw / ppi * units.MM_PER_INCH, ch / ppi * units.MM_PER_INCH
+        w_mm = max(1.0, w_mm - 2 * border_mm) if w_mm else w_mm
+        h_mm = max(1.0, h_mm - 2 * border_mm) if h_mm else h_mm
+        if natural and linked:                  # inside both sides, the shape kept
+            if w_mm / cw <= h_mm / ch:
+                h_mm = None
+            else:
+                w_mm = None
     if not scale.get("resample", True):
         if w_mm:
             ppi = cw * units.MM_PER_INCH / w_mm

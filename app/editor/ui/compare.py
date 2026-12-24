@@ -1,4 +1,4 @@
-# 1.1
+# 1.4
 """The compare screen: a second photo beside the one being edited, with the edits of its .sht, and under both the
 settings. The second photo is only looked at. It has its own canvas and its own render thread; the editor view keeps
 the zoom the same on both canvases and moves them together. Dragging this one moves it alone, to line it up (shift)."""
@@ -106,6 +106,7 @@ class Compare(QObject):
         self.view = view
         self.canvas = Canvas()
         self.canvas.setMinimumSize(200, 200)
+        self.canvas.ruler = self._ruler
         self.canvas.view_changed.connect(self.refresh)
         self.column = Column(self.canvas, closable=True)
         self.column.hide()
@@ -114,6 +115,10 @@ class Compare(QObject):
         self._serial = 0            # counts opened photos; late results of an earlier one are dropped
         self._render = 0
         self._reset()
+
+    def _ruler(self):
+        geo = self.geometry()
+        return self.view.settings.length_unit, geo.ppi, (1.0, 1.0), geo.frame_px if geo.inside else 0
 
     def _reset(self):
         self.picture = self.edits = self.shot = self._data = None
@@ -216,7 +221,7 @@ class Compare(QObject):
         if card and not self.picture.developed:
             as_shot = self.picture.wb.from_mul(card["mul"])
         geo = self.geometry()
-        return shots.settings(self.edits, self.shot, as_shot, (geo.out_w, geo.out_h))
+        return shots.settings(self.edits, self.shot, as_shot, geo.size)
 
     def refresh(self):
         if self.picture is None:

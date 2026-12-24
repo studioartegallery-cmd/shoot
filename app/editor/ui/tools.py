@@ -1,4 +1,4 @@
-# 1.6
+# 1.9
 """The tools of the right sidebar (spec chapter 6), in the order one works (rev 1.4): check the picture and the
 light, then shape it, then colour and tone. Only the order: every tool can be used at any time. The panel reads the editor's
 working edits and calls back into the editor; it holds no state of its own about the photo."""
@@ -161,22 +161,6 @@ class ToolsPanel(QWidget):
         self.place_guides = button("Place guides", "All four guides 10 % from the edges")
         self.place_guides.clicked.connect(lambda: self.editor.mode.place_guides())
         v.addWidget(self.place_guides)
-        help_text = dim_label("Drag guides out of the rulers. Then click on a corner of the artwork: it goes to its "
-                              "circle and a magnifying frame opens. The arrow keys move the picture one pixel at a "
-                              "time (Shift: ten, Ctrl: twenty) until the corner sits on the black lines. A click in the frame "
-                              "moves that spot onto the lines. Enter keeps the corner, Esc undoes it. A corner pushed past the "
-                              "edge: turn the wheel to step back, then click on it.")
-        help_text.setWordWrap(True)
-        v.addWidget(help_text)
-        v.addWidget(dim_label("Real size of the artwork (optional)"))
-        self.real_w = _box(3, 0, 1e6)
-        self.real_h = _box(3, 0, 1e6)
-        for b in (self.real_w, self.real_h):
-            b.setSpecialValueText("—")
-            b.valueChanged.connect(self._real_size)
-        self.real_w_label, self.real_h_label = dim_label("Width"), dim_label("Height")
-        v.addLayout(row(self.real_w_label, None, self.real_w))
-        v.addLayout(row(self.real_h_label, None, self.real_h))
         self.crop_to_guides = check("Crop to guides")
         self.crop_to_guides.clicked.connect(self._crop_to_guides)
         v.addWidget(self.crop_to_guides)
@@ -194,12 +178,6 @@ class ToolsPanel(QWidget):
         v.addLayout(row(self.perspective_ok, self.perspective_cancel))
         s.body.addWidget(self.perspective_box)
         return s
-
-    def _real_size(self, _value):
-        unit, ppi = self.editor.settings.length_unit, self.editor.ruler_ppi()
-        w, h = self.real_w.value(), self.real_h.value()
-        size = [units.to_mm(w, unit, ppi), units.to_mm(h, unit, ppi)] if w > 0 and h > 0 else None
-        self.editor.mode.set_real_size(size)
 
     def _crop_to_guides(self, on):
         self.editor.work["perspective"]["crop_to_guides"] = on
@@ -272,16 +250,13 @@ class ToolsPanel(QWidget):
         s.body.addLayout(row(self.resolution_label, None, self.resolution))
         self.resample = check("Resample", "On: the pixels change. Off: only the resolution changes.")
         s.body.addWidget(self.resample)
-        self.artwork_size = button("Use artwork size", "The real size entered in Perspective")
         self.scale_reset = button("Reset scale")
-        s.body.addWidget(self.artwork_size)
         s.body.addWidget(self.scale_reset)
         self.width_box.valueChanged.connect(lambda v: self._size_typed("width", v))
         self.height_box.valueChanged.connect(lambda v: self._size_typed("height", v))
         self.resolution.valueChanged.connect(self._resolution_typed)
         self.link.clicked.connect(self._link)
         self.resample.clicked.connect(self._resample)
-        self.artwork_size.clicked.connect(self._artwork_size)
         self.scale_reset.clicked.connect(self._reset_scale)
         return s
 
@@ -319,8 +294,8 @@ class ToolsPanel(QWidget):
                 if scale["width_mm"]:
                     scale["height_mm"] = None
             else:
-                scale["width_mm"] = units.px_to_mm(geo.out_w, geo.ppi)
-                scale["height_mm"] = units.px_to_mm(geo.out_h, geo.ppi)
+                scale["width_mm"] = units.px_to_mm(geo.size[0], geo.ppi)
+                scale["height_mm"] = units.px_to_mm(geo.size[1], geo.ppi)
         self._scale_commit(change)
 
     def _resample(self, on):
@@ -330,18 +305,12 @@ class ToolsPanel(QWidget):
             scale["resample"] = on
             if not on:                              # the pixels go back to the photo's; the size on paper stays
                 if scale["width_mm"] or scale["height_mm"]:
-                    scale["width_mm"] = units.px_to_mm(geo.out_w, geo.ppi)
+                    scale["width_mm"] = units.px_to_mm(geo.size[0], geo.ppi)
                     scale["height_mm"] = None
                 scale["linked"] = True
             else:
                 scale["ppi"] = geo.ppi
         self._scale_commit(change)
-
-    def _artwork_size(self):
-        real = self.editor.work["perspective"]["real_size"]
-        if real:
-            self._scale_commit(lambda s: s.update(width_mm=real[0], height_mm=real[1] if s["resample"] else None,
-                                                  linked=True))
 
     def _reset_scale(self):
         self._scale_commit(lambda s: s.update(width_mm=None, height_mm=None, ppi=None, resample=True, linked=True))
@@ -356,6 +325,11 @@ class ToolsPanel(QWidget):
         self.frame_width = _box(1, 0, 1e5)
         self.frame_width_label = dim_label("Width")
         s.body.addLayout(row(self.frame_width_label, None, self.frame_width))
+        self.frame_inside = check("Inside the Scale size", "On: the frame is part of the size under Scale and the "
+                                  "picture shrinks. Off: the frame is added around that size.")
+        s.body.addWidget(self.frame_inside)
+        self.frame_inside.clicked.connect(
+            lambda on: self.editor.apply("frame", None, lambda e: e["frame"].update(inside=on)))
         self.frame_on.clicked.connect(
             lambda on: self.editor.apply("frame", None, lambda e: e["frame"].update(on=on)))
         self.frame_width.valueChanged.connect(self._frame_width)
@@ -567,18 +541,12 @@ class ToolsPanel(QWidget):
 
         pers = e["perspective"]
         self.crop_to_guides.setChecked(pers["crop_to_guides"])
-        self.real_w_label.setText(f"Width ({unit})")
-        self.real_h_label.setText(f"Height ({unit})")
-        if pers["real_size"]:
-            for box, mm in zip((self.real_w, self.real_h), pers["real_size"]):
-                box.setDecimals(units.DECIMALS[unit])
-                box.put(units.from_mm(mm, unit, ed.ruler_ppi()))
         self.perspective_warning.setVisible(not ed.geometry("nocrop").perspective_ok)
 
         scale = e["scale"]
-        self.scale_info.setText(units.fmt_size(geo.out_w, geo.out_h, geo.ppi, unit, res))
-        for box, label, text, px in ((self.width_box, self.width_label, "Width", geo.out_w),
-                                     (self.height_box, self.height_label, "Height", geo.out_h)):
+        self.scale_info.setText(units.fmt_size(*geo.size, geo.ppi, unit, res))
+        for box, label, text, px in ((self.width_box, self.width_label, "Width", geo.size[0]),
+                                     (self.height_box, self.height_label, "Height", geo.size[1])):
             label.setText(f"{text} ({unit})")
             box.setDecimals(units.DECIMALS[unit])
             box.put(units.from_mm(units.px_to_mm(px, geo.ppi), unit, geo.ppi))
@@ -590,10 +558,10 @@ class ToolsPanel(QWidget):
         self.link.setChecked(linked)
         self.link.setEnabled(scale["resample"])
         self.resample.setChecked(scale["resample"])
-        self.artwork_size.setEnabled(bool(pers["real_size"]))
 
         frame = e["frame"]
         self.frame_on.setChecked(frame["on"])
+        self.frame_inside.setChecked(frame["inside"])
         self.frame_width_label.setText(f"Width ({unit})")
         self.frame_width.setDecimals(units.DECIMALS[unit])
         self.frame_width.put(units.from_mm(frame["width_mm"], unit, geo.ppi))

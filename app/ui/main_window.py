@@ -1,4 +1,4 @@
-# 4.6
+# 4.8
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
 
         self.live_view = LiveImageWidget()
         self.live_view.set_view(self.view)
+        self.control_panel.grid_toggled.connect(self.live_view.set_grid)
         self.sensor = LightSensor(self.settings.light_sensor_boxes, middle_on=self.settings.light_sensor_middle,
                                   size=self.settings.light_sensor_size)
         self.right_panel.size_slider.put(self.sensor.size)
@@ -1094,7 +1095,7 @@ class MainWindow(QMainWindow):
         if self.calibrator is not None:
             self.calibrator.abort("closed", restore=True)
         t0 = time.monotonic()
-        if self.state == CONNECTED:
+        if self.state == CONNECTED and self.settings.remind_camera_off:
             remind_camera_off()
         self._set_state(CLOSING)
         self.timer.stop()
