@@ -175,11 +175,11 @@ The bar compares a detail with itself. Its length means nothing between two diff
 Press **SHOOT**, **Ctrl + Space**, or the camera's own shutter button. All three save the photo to the computer. The
 status line says **Saved** and the file name.
 
-SHOOT is greyed out while live view is off, or while a shot or autofocus is running.
+SHOOT is greyed out while live view is on if **Camera HDMI** is ticked in [Settings](#16-settings), and while a shot or autofocus is running.
 
 | Button | What it does |
 |---|---|
-| **Live view: on / off** | Switches the live picture. Off saves the camera's battery, but you cannot shoot from Shoot |
+| **Live view: on / off** | Switches the live picture. Off saves the camera's battery |
 | **RESET** | Connects to the camera again from the start. Use it if the camera stops answering |
 
 > Pressing **RESET** right after a shot can leave that photo unsaved. Wait for **Saved** first.
@@ -566,6 +566,7 @@ Press the **gear** (Ctrl + ,), or in the editor **File > Settings…**.
 | **Start live view when the camera connects** | From the next start | On |
 | **Frame rate** | 30 or 15 frames per second | 30 |
 | **Remind me to switch off the camera** | A desktop message when Shoot closes | On |
+| **Camera HDMI** | Tick it when you use an HDMI monitor: SHOOT is off while live view is on | Off |
 | **AF method** | How the camera focuses. Live and LiveSpotAF follow the AF point best | The camera's |
 | **Set the camera clock** | Sets it from the computer, at once | |
 

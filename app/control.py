@@ -1,4 +1,4 @@
-# 1.9
+# 1.11
 """The behaviour of the control box (spec 6.3, 6.5, 7.1, 11.3; Phase 4). No Qt: can be used and tested from a terminal
 with a fake client.
 
@@ -115,6 +115,7 @@ class ControlLogic:
         self.on_change = None       # fn()             what the control box shows may have changed
         self.on_file = None         # fn(path)         a photo was saved
         self.on_reset_failed = None  # fn(text)
+        self.camera_hdmi = False    # the setting "Camera HDMI": no SHOOT while live view is on
         self.locked = ""            # why everything waits ("" = it does not): the light sensor is being calibrated
         self.busy = None            # {"kind": "capture" | "af", "cid", "sent", "limit", "path", "shot", "af", "extra"}
         self.last_file = None
@@ -165,11 +166,14 @@ class ControlLogic:
     def capturing(self):
         return self.busy is not None and self.busy["kind"] == "capture"
 
+    def _can_drive(self):
+        return self.idle() and self._view_cmd is None
+
     def can_shoot(self):
-        return self.idle() and self.live_on() and self._view_cmd is None
+        return self._can_drive() and not (self.camera_hdmi and self.live_on())
 
     def can_af(self):
-        return self.can_shoot() and not self.cam.lens_switch_on_mf
+        return self._can_drive() and not self.cam.lens_switch_on_mf
 
     def can_focus(self):
         return self.idle()
@@ -188,10 +192,8 @@ class ControlLogic:
             return "The camera is not connected"
         if self.locked:
             return self.locked
-        if self.busy is not None:
-            return None
-        if not self.live_on():
-            return "Live view is off: switch it on to shoot"
+        if self.busy is None and self.camera_hdmi and self.live_on():
+            return "Camera HDMI is on: switch live view off to shoot"
         return None
 
     # ---- the selectors

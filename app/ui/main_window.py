@@ -1,4 +1,4 @@
-# 4.8
+# 4.9
 """The Shoot main window (spec 6.1, Phase 2 to 5).
 
 Layout: left sidebar | centre (live image, focus meter bar, control box) | right sidebar, status line below.
@@ -172,6 +172,7 @@ class MainWindow(QMainWindow):
         self._meter_cost = 0.0
         self._meter_skip = False
         self.control = ControlLogic(self.client, self.cam, self.sync, saver=self.saver, view=self.view)
+        self.control.camera_hdmi = self.settings.camera_hdmi
         self.control.on_message = self._on_control_message
         self.control.on_change = self._refresh_control
         self.control.on_reset_failed = self._on_reset_failed
@@ -547,6 +548,8 @@ class MainWindow(QMainWindow):
         self.settings.update_from(new)
         problem = save_settings(self.settings)
         log.info("settings: now %s", self.settings)
+        self.control.camera_hdmi = self.settings.camera_hdmi
+        self._refresh_control()
         self._follow_folder(old)
         if new.live_view_fps != old.live_view_fps:
             self.client.session["fps"] = self._fps_limit()

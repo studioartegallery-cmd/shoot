@@ -1,4 +1,4 @@
-# 2.1
+# 2.2
 """The settings dialog (spec chapter 10, Phase 8). Modal, opened by the gear button or Ctrl + ,.
 
 Sections
@@ -124,6 +124,9 @@ class SettingsDialog(QDialog):
         self.remind_box = QCheckBox("Remind me to switch off the camera when Shoot closes")
         self.remind_box.setChecked(settings.remind_camera_off)
         form.addRow("", self.remind_box)
+        self.hdmi_box = QCheckBox("Camera HDMI (SHOOT is off while live view is on)")
+        self.hdmi_box.setChecked(settings.camera_hdmi)
+        form.addRow("", self.hdmi_box)
         self.af_combo = QComboBox()
         info = camera.afmethod() if camera.connected else None
         if info:
@@ -272,6 +275,7 @@ class SettingsDialog(QDialog):
         s.file_name_pattern = self.pattern_edit.text()
         s.save_jpeg = self.jpeg_box.isChecked()
         s.remind_camera_off = self.remind_box.isChecked()
+        s.camera_hdmi = self.hdmi_box.isChecked()
         s.live_view_on_connect = self.live_box.isChecked()
         s.live_view_fps = int(self.fps_combo.currentData())
         return s

@@ -1,4 +1,4 @@
-# 1.5
+# 1.7
 """Shoot Phase 4, Step 3: checks of the control logic with a fake client (no camera).
 
 Covers: set and read-back, the newest choice wins, a refused value, a different answer, a cached read-back that the
@@ -227,11 +227,24 @@ def main():
     r.control.toggle_live_view()
     r.advance(0.05)
     v = r.control.view()
-    check("live view off: SHOOT and AF disabled, steps and selectors stay",
-          not v["shoot"] and not v["af"] and v["focus"] and v["selectors"]["iso"]["enabled"] and not v["live_on"])
+    check("live view off: SHOOT, AF, steps and selectors stay",
+          v["shoot"] and v["af"] and v["focus"] and v["selectors"]["iso"]["enabled"] and not v["live_on"])
     r.control.shoot()
-    check("live view off: a SHOOT press says why and sends nothing",
-          not r.client.commands("capture") and any("Live view is off" in t for t, _ in r.messages))
+    r.advance(0.05)
+    check("live view off: a SHOOT press takes the photo", len(r.client.commands("capture")) == 1 and len(r.files) == 1,
+          str(r.messages))
+
+    # ---- Camera HDMI
+    r = Rig()
+    r.control.camera_hdmi = True
+    v = r.control.view()
+    r.control.shoot()
+    check("Camera HDMI, live view on: SHOOT off and says why, AF stays",
+          not v["shoot"] and v["af"] and not r.client.commands("capture")
+          and any("Camera HDMI" in t for t, _ in r.messages), str(r.messages))
+    r.control.toggle_live_view()
+    r.advance(0.05)
+    check("Camera HDMI, live view off: SHOOT works", r.control.view()["shoot"] and r.control.shoot())
 
     # ---- reset
     r = Rig()

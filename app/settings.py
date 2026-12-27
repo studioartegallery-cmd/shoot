@@ -1,4 +1,4 @@
-# 3.4
+# 3.5
 """Shoot settings (spec 5.7, chapter 10; Phase 5 reading, Phase 8 dialog and saving). No Qt.
 
 The file is ~/.config/shoot/settings.json (JSON, one object):
@@ -15,6 +15,7 @@ The file is ~/.config/shoot/settings.json (JSON, one object):
                          false: only the RAW is kept (a JPEG-only shot is always saved)             (Phase 8)
     live_view_on_connect true or false, default true (used at the next start)                         (Phase 8)
     live_view_fps        30 (default) or 15                                                          (Phase 8)
+    camera_hdmi          false (default); true: an HDMI monitor is used, SHOOT is off while live view is on
     remind_camera_off    true (default): a desktop message on closing to switch the camera off
 
 load() never raises and never stops the app:
@@ -58,6 +59,7 @@ DEFAULTS = {
     "live_view_on_connect": True,
     "live_view_fps": 30,
     "remind_camera_off": True,
+    "camera_hdmi": False,
 }
 
 # the editor of Shoot (rev 3.0): name -> default
@@ -140,6 +142,7 @@ class Settings:
         self.live_view_on_connect = d["live_view_on_connect"] if live_view_on_connect is None else bool(live_view_on_connect)
         self.live_view_fps = d["live_view_fps"] if live_view_fps is None else int(live_view_fps)
         self.remind_camera_off = d["remind_camera_off"]
+        self.camera_hdmi = d["camera_hdmi"]
         for key, default in EDITOR_DEFAULTS.items():
             setattr(self, key, list(default) if isinstance(default, list) else default)
         self.tuning = {}
@@ -184,7 +187,8 @@ class Settings:
         data = {"destination": str(self.destination), "session_folder": self.session_folder, "editor": self.editor, "open_after_shot": self.open_after_shot,
                 "file_name_pattern": self.file_name_pattern, "save_jpeg": self.save_jpeg,
                 "live_view_on_connect": self.live_view_on_connect, "live_view_fps": self.live_view_fps,
-                "remind_camera_off": self.remind_camera_off}
+                "remind_camera_off": self.remind_camera_off,
+                "camera_hdmi": self.camera_hdmi}
         for key in EDITOR_DEFAULTS:
             value = getattr(self, key)
             data[key] = list(value) if isinstance(value, list) else value
@@ -204,6 +208,7 @@ class Settings:
         self.live_view_on_connect = other.live_view_on_connect
         self.live_view_fps = other.live_view_fps
         self.remind_camera_off = other.remind_camera_off
+        self.camera_hdmi = other.camera_hdmi
         for key in EDITOR_DEFAULTS:
             value = getattr(other, key)
             setattr(self, key, list(value) if isinstance(value, list) else value)
@@ -321,7 +326,7 @@ def load(path=SETTINGS_PATH):
             s.file_name_pattern = data["file_name_pattern"]
         else:
             problem("file_name_pattern", f"cannot be used ({why})")
-    for key in ("save_jpeg", "live_view_on_connect", "remind_camera_off"):
+    for key in ("save_jpeg", "live_view_on_connect", "remind_camera_off", "camera_hdmi"):
         if key in data:
             if isinstance(data[key], bool):
                 setattr(s, key, data[key])
