@@ -572,6 +572,18 @@ Press the **gear** (Ctrl + ,), or in the editor **File > Settings…**.
 
 Shoot does not install other editors. If you do not use one, choose **None** or untick **Open every photo**.
 
+#### A monitor on the camera's HDMI port
+
+If a monitor is connected to the camera through its HDMI port, tick **Camera HDMI**. Shoot cannot detect the monitor by
+itself, so this is how you tell it.
+
+With the monitor connected and the box not ticked, you can press SHOOT while live view is on. The camera then starts
+shooting and does not stop: it gets stuck, because there is a conflict between the live view over USB and the picture on
+the HDMI screen.
+
+With the box ticked, SHOOT is greyed out while live view is on. To take a photo, switch live view off and then shoot. You
+can still watch live view on the large screen while you prepare the shot; only the shooting waits until it is off.
+
 ### Editor
 
 | Setting | Meaning | At first |
