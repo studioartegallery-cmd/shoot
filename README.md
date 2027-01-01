@@ -1,19 +1,32 @@
 # Shoot!
 
-<p>
-  <img src="assets/logo-560.png" alt="Shoot!" width="256">
-  <img src="assets/shoot-256.png" alt="Shoot! icon" width="256">
-</p>
+<img src="assets/logo-560.png" alt="Shoot!" width="160">
 
-Tethered shooting for Canon cameras on Linux: see the camera's live picture on your computer, set the exposure, focus,
-take the photo, and have it saved on the computer and opened in your editor. The camera is connected by USB. Shoot also
-has [its own editor](#shoots-editor), for your camera's photos and for JPEG, PNG, WebP and TIFF files, and a
-[light sensor](#light-sensor) that helps you place your lamps evenly.
+**Tethered shooting for Canon cameras on Linux, made for photographing artwork.**
 
-**I made Shoot for my own two cameras and have tried it only on those. Use it at your own risk. There is no warranty and
-no promise of support.**
+The camera is connected by USB. You see its live picture on your computer, set the exposure and the focus there, and
+take the photo. It is saved on the computer and opened in your editor, or in Shoot's own.
 
-How to use it is in the [user manual](MANUAL.md).
+Shoot is part of [StudioArte](https://studioarte.art), a free platform for promoting artists. I made it, like
+[ColorBench](https://github.com/studioartegallery-cmd/Colorbench-Qt) and
+[Image Resizer](https://github.com/studioartegallery-cmd/Image-Resizer), because I need to photograph my own artwork.
+
+![Shoot's window: five boxes on an artwork show how evenly it is lit](assets/manual/light-sensor.jpg)
+
+- **Light sensor:** five boxes on the live picture show, in stops, how even your light is while you move the lamps.
+- **Focus meter:** a bar that rises as the detail you chose gets sharper.
+- **Editor:** straighten the artwork, correct the colour with a colour card, and export at the size you need.
+
+[Install it](INSTALL.md) or read the [user manual](MANUAL.md).
+
+## Do you have another Canon?
+
+I made Shoot for my own two cameras, an EOS R5 Mark II and an EOS R50, and have tried it only on those, on Fedora 45.
+If you try it with another Canon or another Linux, please open an issue and tell me how it went, also if it did not
+work.
+
+Use Shoot at your own risk. There is no warranty, and I cannot promise support. While the camera is connected, your
+photos are saved on the computer and not on the memory card.
 
 ## What it has been tried on
 
@@ -263,7 +276,11 @@ Shoot! concept and creation by Enrico Malatesta.
 Code assistant: Claude Code, made by Anthropic.  
 Co-authored by Claude Sonnet 5.5.
 
+Shoot is built on libgphoto2 and python-gphoto2 (the camera), LibRaw through rawpy (RAW files), lensfun (lens
+correction), OpenCV and PySide6. The colour equalizer and RGB levels are modelled on darktable's tools of the same kind
+and were written anew. Thank you to the people behind all of them.
+
 ## License
 
-The code is under the MIT license. The name "Shoot!"™ and the logo are not: © 2026 Enrico Malatesta, all rights
-reserved. See [LICENSE](LICENSE).
+The code is under the [MIT license](LICENSE). The name "Shoot!"™ and the logo are not: © 2026 Enrico Malatesta, all
+rights reserved. See [Name and logo](NAME-AND-LOGO.md).
